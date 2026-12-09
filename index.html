@@ -1023,6 +1023,33 @@ button.btn-911.btn-911-sm{min-height:48px;padding:7px 14px;font-size:14px}
 /* #17: the Facility card uses the full width in portrait */
 .fac-card{max-width:none}
 @media (min-width:1024px){ .fac-card{max-width:480px} }
+.ro-text{padding:10px 12px;background:var(--bg);border-radius:10px;font-weight:600;opacity:.75}
+.field label.lockline{display:flex;align-items:center;gap:6px}
+/* onboarding gates: 48px tap targets, 15px helper text, a calm info box (red stays for errors) */
+#termsGate .btn,#onboardGate .btn{min-height:48px}
+#termsGate label.row,#onboardGate label.row{min-height:48px;align-items:center!important}
+#termsGate input[type=checkbox],#onboardGate input[type=checkbox]{width:26px;height:26px;flex:none;margin-top:0!important}
+#onboardGate .tiny,#onboardGate .small,#termsGate .small{font-size:15px}
+#onboardGate .field label,#termsGate .field label{font-size:15px}
+.infobox{display:flex;gap:12px;padding:14px;border-radius:14px;background:var(--info-soft);border:1px solid var(--info);margin-top:6px}
+.infobox .wi{flex:none;color:var(--info)}
+.infobox .wt{font-size:15px;color:var(--info-ink);font-weight:600}
+.btn-warn-outline{background:transparent;border:2px solid var(--warn-border);color:var(--warn-ink);min-height:48px}
+.pin-replace-row{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-start}
+.role-support{display:inline-block;margin-left:6px;vertical-align:middle}
+#techGate{position:fixed;inset:0;z-index:70;background:var(--bg);overflow:auto;padding:20px}
+#techGate .tech-wrap{max-width:760px;margin:0 auto}
+#techGate .tech-head{display:flex;align-items:center;gap:12px;justify-content:space-between;margin-bottom:12px}
+.tech-pill{display:inline-block;font-weight:700;font-size:15px;padding:3px 12px;border-radius:99px;background:var(--info-soft);color:var(--info-ink)}
+/* Weeki Care Tech screens: legible back and tech links, 15 px console text, PIN boxes inside their cards */
+.row>.field{min-width:0}
+.modal .pin-input{font-size:26px;letter-spacing:10px;padding:12px 8px 12px 18px;min-width:0;box-sizing:border-box}
+.tech-backlink{font-size:15px;min-height:44px;display:flex;align-items:center;justify-content:center;cursor:pointer;text-decoration:underline;color:var(--muted);margin-top:12px}
+.tech-linkq{display:flex;align-items:center;justify-content:center;min-height:44px;margin-top:10px;cursor:pointer;text-decoration:underline;color:var(--muted);font-size:15px}
+#techGate{font-size:15px}
+#techGate .btn-sm{font-size:15px}
+#techGate .kv .k,#techGate .kv .v,#techGate .small,#techGate .tiny,#techGate .muted{font-size:15px}
+#techGate .card{max-width:none!important}
 </style>
 </head>
 <body>
@@ -1041,8 +1068,10 @@ button.btn-911.btn-911-sm{min-height:48px;padding:7px 14px;font-size:14px}
     <div class="caregiver-list" id="caregiverList"></div>
     <button class="btn-primary" id="loginBtn" disabled>Enter shift</button>
     <div class="login-pin" id="loginFooterNote"></div>
+    <div class="tech-linkq" id="techLink" role="button" tabindex="0" style="display:none">Weeki Care Tech</div>
   </div>
 </div>
+<div id="techGate" class="hidden"></div>
 
 <!-- ============ STAFF PIN GATE — personal identity check, separate from the device PIN gate
      above. Shown after a name is picked at Sign-in-as: sets a new PIN (double-entry) the first
@@ -2248,6 +2277,8 @@ const Store = {
   // "the rest" -- see the design note above for why this is a registered alias, not new code.
   misc: { save },
 };
+// Weeki Care Tech can never write through the Store (it holds every resident and staff write).
+Object.values(Store).forEach(grp=>{ if(grp && typeof grp==='object') Object.keys(grp).forEach(k=>{ const f=grp[k]; if(typeof f==='function') grp[k]=function(){ if(isTech()) techBlocked('the '+k+' record function'); return f.apply(this, arguments); }; }); });
 
 /* =========================================================================
    SERVER BOUNDARY. The app is not wired to the server yet
@@ -2568,6 +2599,7 @@ const ServerAdapter = {
   // The one door out. No retry here, ever: a caller that wants a second try asks again.
   async send(req){
     if(!this.isWired()) throw new Error('server adapter is not configured');
+    if(typeof ServerMode!=='undefined' && ServerMode.tech && !techRouteAllowed(req)){ const e=new Error('refused: Weeki Care Tech may not use this route'); e.techScope=true; throw e; }
     if(ServerGuard.carriesSecret(req) && this.transport.kind!=='direct'){
       const e=new Error('refused: this request carries a PIN and the transport is not declared direct (no queue, no retry)'); e.refusedTransport=true; throw e;
     }
@@ -2576,7 +2608,9 @@ const ServerAdapter = {
     if(isWrite) this.writing++;
     let res; try{ res=await this.transport(req); } finally{ if(isWrite) this.writing--; }
     if(res && typeof res==='object') res.ack = ServerGuard.acknowledged(req,res) ? (isWrite?true:'read') : false;
-    if(res && res.status===401 && typeof ServerMode!=='undefined' && ServerMode.on && ServerMode.tok && !/\/api\/auth\//.test(req.path)) ServerMode.sessionEnded(isWrite);
+    if(res && res.status===401 && typeof ServerMode!=='undefined' && ServerMode.on && ServerMode.tok && !ServerMode.swapping && !/\/api\/auth\//.test(req.path)) ServerMode.sessionEnded(isWrite);
+    if(res && res.status===403 && res.body && res.body.error==='account_inactive' && typeof ServerMode!=='undefined' && ServerMode.on && ServerMode.tok && !ServerMode.swapping && !/\/api\/auth\//.test(req.path)) ServerMode.accountOff();
+    if(res && res.status===403 && res.body && res.body.error==='tech_scope' && typeof toast==='function') toast('warn','Weeki Care Tech cannot use that part of the app.');
     if(res && res.headers && res.headers.date){
       const t=Date.parse(res.headers.date);
       if(!isNaN(t)){ const was=Math.abs(this.liveSkew()||0)>120000; this.skewMs=t-Date.now(); this.skewAt=Date.now(); this.skewPerf=(typeof performance!=='undefined')?performance.now():undefined; if((Math.abs(this.skewMs)>120000)!==was && route && route.view==='home' && !document.getElementById('overlay')) render(); }
@@ -2646,9 +2680,13 @@ const svCap=s=>String(s||'').charAt(0).toUpperCase()+String(s||'').slice(1);
 // The server documents allergies, flags and dx as arrays but returned flags as {} for a resident with none (found 2026-12-08); the app only accepts arrays.
 function svList(v){ if(Array.isArray(v)) return v.filter(x=>x!=null).map(String); if(v && typeof v==='object') return Object.keys(v).filter(k=>v[k]); return []; }
 const ServerMap = {
-  profile(p,i){ return {id:p.id, name:p.full_name, role:SV_ROLE[p.role]||svCap(p.role), serverRole:p.role, color:SV_COLORS[i%SV_COLORS.length],
-    init:String(p.full_name||'?').replace(/,.*$/,'').split(/\s+/).filter(Boolean).slice(0,2).map(w=>w[0].toUpperCase()).join('')||'?',
-    admin:p.role==='admin'||p.role==='nurse', status:p.status||'Active', creds:[], hireDate:'', phone:'', email:''}; },
+  profile(p,i){
+    const o={id:p.id, name:p.full_name, role:SV_ROLE[p.role]||svCap(p.role), serverRole:p.role, color:SV_COLORS[i%SV_COLORS.length],
+      init:String(p.full_name||'?').replace(/,.*$/,'').split(/\s+/).filter(Boolean).slice(0,2).map(w=>w[0].toUpperCase()).join('')||'?',
+      admin:p.role==='admin'||p.role==='nurse', status:p.status||'Active', creds:[], hireDate:'', phone:'', email:''};
+    if(p.inactive) o.inactive=true;
+    if(p.support){ o.support=true; o.admin=true; o.init='RS'; o.role=p.label||SUPPORT_STAFF_ROLE; o.color='#2563EB'; }
+    return o; },
   resident(r,i,old){ return Object.assign({}, old||{}, {id:r.id, name:r.name, age:r.age, room:r.room||'', color:(old&&old.color)||SV_COLORS[i%SV_COLORS.length],
     allergies:svList(r.allergies), flags:svList(r.flags), dx:svList(r.dx), diet:r.diet||'', code:r.code==='dnr'?'DNR':'Full Code', careplan:r.careplan||'', contact:r.contact||{}}); },
   med(m,old){ return Object.assign({}, old||{}, {id:m.id, rid:m.resident_id, name:m.name, dose:m.dose||'', route:m.route||'', win:m.time_window,
@@ -2664,8 +2702,13 @@ const ServerMap = {
     discrepancyCount:(c.items||[]).filter(it=>it.delta).length, server:true}; },
   policy(p){ return {value:p.controlled_witness_policy, version:p.policy_version, singleStaffShifts:[svCap(p.single_staff_shift_name)], reviewDeadlineHour:10}; }
 };
+// What a Weeki Care Tech token may call on the server. The app refuses anything else itself,
+// so a bug here can never send a resident or medication request under the Tech token. The server enforces the same list.
+const TECH_SERVER_ID='weeki-care-tech';
+const TECH_ROUTES=['GET /api/health','POST /api/auth/logout','GET /api/profiles','POST /api/admin/tech/reset-pin','GET /api/facility-settings','GET /api/audit-log'];
+function techRouteAllowed(req){ const p=String((req&&req.path)||'').split('?')[0]; return TECH_ROUTES.includes(String((req&&req.method)||'GET').toUpperCase()+' '+p); }
 const ServerMode = {
-  on:false, cfg:null, tok:null, exp:0, me:null, ws:null, wsTimer:null, wsOpen:false, hydrated:false,
+  on:false, cfg:null, tok:null, exp:0, me:null, ws:null, wsTimer:null, wsOpen:false, hydrated:false, tech:false, swapping:false,
   // H1: the app talks to ITS OWN origin and nothing else. There is no address to type, store or pass in a link.
   // The only switch is a flag saved after this origin answered /api/health like the server (probe below); it holds no host.
   host(){ return location.host; },
@@ -2694,8 +2737,20 @@ const ServerMode = {
     this.tok=res.body.accessToken; this.me=res.body.profileId;
     return {ok:true, profileId:res.body.profileId};
   },
+  // Weeki Care Tech: its own sign-in route, its own token. No refresh token (the server gives none), no WebSocket, no hydration.
+  async techLogin(pin){
+    const res=await ServerAdapter.send({method:'POST', path:'/api/auth/tech-login', body:{pin}});
+    if(res.status===429) return {ok:false, message:'Too many tries. Wait a few minutes.'};
+    if(res.status===401) return {ok:false, message:'That PIN was not accepted. After 5 wrong tries, Tech sign-in locks for 15 minutes.'};
+    if(res.status!==200 || !res.body || !res.body.accessToken) return {ok:false, message:'Tech sign-in did not work. Try again.'};
+    this.tok=res.body.accessToken; this.me=res.body.profileId; this.tech=true;
+    return {ok:true};
+  },
+  // The server gives Tech no session id and no refresh token, so there is nothing to revoke: the token is dropped here and ends by itself at its expiry.
+  techEnd(){ this.tok=null; this.me=null; this.tech=false; TechSrv.people=[]; TechSrv.audit=[]; TechSrv.tz=''; },
   async get(path){ const r=await ServerAdapter.send({method:'GET', path}); if(r.status!==200 || r.ack!=='read') throw new Error(path+' answered '+r.status+(r.ack?'':' with something that is not the server')); return r.body; },
   async hydrate(){
+    if(this.swapping) throw new Error('busy: support sign-in in progress');
     const [pr, rs, pol, fac]=await Promise.all([this.get('/api/profiles'), this.get('/api/residents'), this.get('/api/controlled-policy'), this.get('/api/facility-settings').catch(()=>null)]);
     const oldR=Object.fromEntries((S.residents||[]).map(r=>[r.id,r])), oldM=Object.fromEntries((S.meds||[]).map(m=>[m.id,m]));
     const residents=rs.residents.map((r,i)=>ServerMap.resident(r,i,oldR[r.id]));
@@ -2710,7 +2765,7 @@ const ServerMode = {
     const serverEvents=events.map(e=>ServerMap.event(e,medsById));
     const have=new Set(serverEvents.map(e=>e.id));
     const keep=(S.medEvents||[]).filter(e=>!have.has(e.id) && (waiting.has(e.id) || !e.server));
-    S.staff=pr.profiles.map((p,i)=>ServerMap.profile(p,i));
+    S.staff=pr.profiles.filter(p=>!p.tech).map((p,i)=>ServerMap.profile(p,i));   // the server's built-in Weeki Care Tech profile is never a staff row
     S.residents=residents; S.meds=meds; S.medEvents=serverEvents.concat(keep);
     S.controlledPolicy=ServerMap.policy(pol);
     if(fac && fac.timezone){ S.facilityOverrides=Object.assign({}, S.facilityOverrides, {tz:fac.timezone}); }
@@ -2743,13 +2798,16 @@ const ServerMode = {
     if(m.table==='med_admin_events'){ const byId=Object.fromEntries(S.meds.map(x=>[x.id,x])); S.medEvents=S.medEvents||[]; up(S.medEvents, m.row, ()=>ServerMap.event(m.row,byId)); }
     else if(m.table==='medications'){ up(S.meds, m.row, old=>ServerMap.med(m.row,old)); }
     else if(m.table==='residents'){ up(S.residents, m.row, old=>ServerMap.resident(m.row,S.residents.length,old)); }
-    else if(m.table==='profiles'){ up(S.staff, m.row, old=>Object.assign(ServerMap.profile(m.row,S.staff.length), old?{color:old.color}:{})); }
+    else if(m.table==='profiles' && !(m.row && m.row.tech)){ up(S.staff, m.row, old=>Object.assign(ServerMap.profile(m.row,S.staff.length), old?{color:old.color}:{})); }
     else return;
     save(); if(!document.getElementById('overlay') && S.me) render();
   },
   // H3: a 401 on a WRITE must never close the entry and bounce the person with an "inactivity" toast. The caller shows
   // "NOT recorded" with a Sign in again button; only a 401 on a plain read locks at once.
-  sessionEnded(duringWrite){ this.tok=null; this.expired=true; try{ if(this.ws) this.ws.close(); }catch(e){} if(!duringWrite && S && S.me) this.endSession(); },
+  sessionEnded(duringWrite){ if(this.tech){ this.tok=null; this.tech=false; try{ techSignOut('Your Tech sign-in expired. Sign in again.'); }catch(e){} return; } this.tok=null; this.expired=true; try{ if(this.ws) this.ws.close(); }catch(e){} if(!duringWrite && S && S.me) this.endSession(); },
+  // 403 account_inactive: the facility switched this account off. Not a token refresh case: sign out and say why.
+  accountOff(){ this.tok=null; this.expired=true; try{ if(this.ws) this.ws.close(); }catch(e){}
+    if(S && S.me){ S.me=null; save(); clearStaffSessionId(); try{ showLogin(); }catch(e){} toast('warn','This account has been switched off by the facility. Ask the facility admin.'); } },
   endSession(){ this.tok=null; try{ if(this.ws) this.ws.close(); }catch(e){} if(S && S.me){ triggerIdleLock('Your sign-in expired. Sign in again.'); } },
   async logout(){ this.tok=null; try{ if(this.ws) this.ws.close(); }catch(e){} this.ws=null; }
 };
@@ -2866,6 +2924,19 @@ async function serverGiveMedInner(m, r, opts){
   }
   serverRefusalModal(m,r,out);
 }
+const TechSrv={people:[], tz:'', audit:[]};
+const TECH_AUDIT_TABLES={auth_credentials:'sign-in details', auth_sessions:'sign-ins', auth_devices:'devices', profiles:'accounts', facility_settings:'facility settings'};
+async function techLoad(){
+  const [pr, fac, au]=await Promise.all([ServerMode.get('/api/profiles'), ServerMode.get('/api/facility-settings').catch(()=>null), ServerMode.get('/api/audit-log?limit=200').catch(()=>null)]);
+  TechSrv.people=(pr.profiles||[]).filter(p=>p.id!==TECH_SERVER_ID && !p.tech && p.full_name!==SUPPORT_STAFF_NAME).map(p=>({id:p.id, name:p.full_name, role:SV_ROLE[p.role]||svCap(p.role)}));
+  TechSrv.tz=(fac&&fac.timezone)||'';
+  TechSrv.audit=((au&&au.entries)||[]).map(e=>{
+    let d=null; try{ d=e.detail?JSON.parse(e.detail):null; }catch(x){}
+    const label=TECH_AUDIT_TABLES[e.table_name]; if(!label) return null;
+    const text=(d&&typeof d.message==='string')?d.message:`${e.actor_name||'Someone'}: ${String(e.action||'').toLowerCase()} ${label}`;
+    return {text, at:e.at};
+  }).filter(Boolean).slice(0,60);
+}
 function buildServerLogin(){
   $('#loginLogo').innerHTML=`${I.logo}<span class="word">Weeki Care</span>`;
   const note=$('#loginFooterNote'); if(note) note.textContent='';
@@ -2874,7 +2945,10 @@ function buildServerLogin(){
   if(note) note.textContent='Server: '+ServerMode.host();
   $('#caregiverList').innerHTML=`<div class="field"><label>Username</label><input id="svUser" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false"></div>
     <div class="field"><label>Password</label><input id="svPass" type="password" autocomplete="current-password"></div>
-    <div class="pin-error hidden" id="svErr"></div>`;
+    <div class="pin-error hidden" id="svErr"></div>
+    <div class="tiny" id="svRecoverLink" role="button" tabindex="0" style="text-align:center;margin-top:10px;cursor:pointer;text-decoration:underline;opacity:.7;padding:10px">Weeki Care support: forgot PIN or password</div>`;
+  const tl=$('#techLink'); if(tl){ tl.style.display='flex'; tl.onclick=()=>showTechPinGate(); tl.onkeydown=(e)=>{ if(e.key==='Enter') showTechPinGate(); }; }
+  const rl=$('#svRecoverLink'); if(rl){ rl.onclick=()=>showServerSupportRecover(); rl.onkeydown=(e)=>{ if(e.key==='Enter') showServerSupportRecover(); }; }
   const btn=$('#loginBtn'); btn.disabled=false; btn.textContent='Sign in';
   const go=async()=>{
     const err=$('#svErr'); const fail=t=>{ err.textContent=t; err.classList.remove('hidden'); btn.disabled=false; };
@@ -2902,6 +2976,7 @@ function buildServerLogin(){
 let _replaying=false;
 async function replayOutbox(force){
   if(_replaying || !ServerAdapter.isWired() || !Outbox.list().some(i=>i.status==='pending')) return;
+  if(isTech() || ServerMode.swapping) return;   // a waiting dose never goes out under the Tech token
   if(typeof ServerMode!=='undefined' && ServerMode.on && !ServerMode.tok) return;   // nobody is signed in to the server yet
   if(typeof ServerMode!=='undefined' && ServerMode.on){ const had=Outbox.list().some(i=>i.status==='pending' && !i.queued_by); adoptOwnerlessOutbox(); if(had && route && route.view==='home' && !document.getElementById('overlay')) render(); }
   _replaying=true;
@@ -3063,10 +3138,42 @@ function resetData(){
 
 /* helpers */
 const $ = (s,r=document)=>r.querySelector(s);
-const res = id => (S&&S.residents?S.residents:RESIDENTS_SEED).find(r=>r.id===id);
-const allResidents = () => (S&&S.residents?S.residents:RESIDENTS_SEED);
-const allStaff = () => (S&&S.staff?S.staff:STAFF_SEED);
-const staff = id => allStaff().find(s=>s.id===id);
+const res = id => isTech() ? undefined : (S&&S.residents?S.residents:RESIDENTS_SEED).find(r=>r.id===id);
+const allResidents = () => isTech() ? [] : (S&&S.residents?S.residents:RESIDENTS_SEED);
+const allStaff = () => isTech() ? (S&&S.staff?S.staff:[]).map(s=>({id:s.id, name:s.name, role:s.role, support:!!s.support})) : (S&&S.staff?S.staff:STAFF_SEED);   // Tech sees name and role only
+const staff = id => id===TECH_ID ? TECH_RECORD : allStaff().find(s=>s.id===id);
+// The Weeki Care support account: created at onboarding next to the facility's own first admin, always labeled, always named in full
+// wherever a person is named in a record. The PIN is typed by the support person at setup; nothing here holds one.
+const SUPPORT_STAFF_NAME = 'Ricky (Weeki Care support)';
+const SUPPORT_STAFF_ROLE = 'Weeki Care support';
+const staffShort = s => (s && (s.support||s.tech)) ? s.name : String(s&&s.name||'').split(' ')[0];
+/* ---------- Weeki Care Tech: the built-in technical account ----------
+   One fixed account in every install, for the people who maintain the app. It is NOT a staff record: it has no onboarding
+   step, cannot be edited, renamed, deactivated or reset by the facility, and no facility recovery code touches it.
+   It reaches a technical console only (facility name, backup status, device health, updates, the system activity log,
+   and staff NAME + ROLE to reset a locked-out staff PIN). It never reaches residents, medications, notes, vitals,
+   incidents, documents or reports. The PIN is in no file: only a PBKDF2-SHA256 hash and salt, set by scripts/set-tech-pin.js.
+   While the placeholder below is in place the account is switched off completely: there is no default PIN. */
+const TECH_NAME = 'Weeki Care Tech', TECH_ROLE = 'Technical support', TECH_ID = 'tech-builtin';
+const TECH_PIN = {algorithm:'pbkdf2-sha256', iterations:210000, salt_hex:'PLACEHOLDER', hash_hex:'PLACEHOLDER'};
+const TECH_RECORD = {id:TECH_ID, name:TECH_NAME, role:TECH_ROLE, tech:true, init:'WT', color:'#2563EB'};
+const techEnabled = () => TECH_PIN.algorithm==='pbkdf2-sha256' && Number.isInteger(TECH_PIN.iterations) && TECH_PIN.iterations>=100000 && /^[0-9a-f]{32}$/.test(TECH_PIN.salt_hex) && /^[0-9a-f]{64}$/.test(TECH_PIN.hash_hex);
+let _techSession = false;           // in memory only: a reload always signs Tech out, nothing is persisted
+const isTech = () => _techSession === true;
+const TECH_FAIL_KEY = 'weeki_tech_fail', TECH_MAX_FAILS = 5, TECH_LOCK_MIN = 10;
+async function techPinVerify(pin){
+  if(!techEnabled() || !/^\d{4}$/.test(String(pin||''))) return false;
+  const bytes = TECH_PIN.salt_hex.match(/../g).map(x=>parseInt(x,16));
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(String(pin)), 'PBKDF2', false, ['deriveBits']);
+  const bits = new Uint8Array(await crypto.subtle.deriveBits({name:'PBKDF2', hash:'SHA-256', salt:new Uint8Array(bytes), iterations:TECH_PIN.iterations}, key, 256));
+  const hex = Array.from(bits).map(b=>b.toString(16).padStart(2,'0')).join('');
+  return hex === TECH_PIN.hash_hex;
+}
+function techLockMs(){ try{ const o=JSON.parse(localStorage.getItem(TECH_FAIL_KEY)||'{}'); return Math.max(0,(o.until||0)-Date.now()); }catch(e){ return 0; } }
+function techRecordFail(){ try{ const o=JSON.parse(localStorage.getItem(TECH_FAIL_KEY)||'{}'); const n=(o.n||0)+1; localStorage.setItem(TECH_FAIL_KEY, JSON.stringify(n>=TECH_MAX_FAILS?{n:0,until:Date.now()+TECH_LOCK_MIN*60000}:{n,until:0})); }catch(e){} }
+function techClearFails(){ try{ localStorage.removeItem(TECH_FAIL_KEY); }catch(e){} }
+// The data guard: while Tech is signed in nothing hands back a resident, and no Store write runs.
+function techBlocked(what){ throw new Error('Weeki Care Tech cannot use '+(what||'patient or staff data')); }
 const isAdmin = () => !!(staff(S.me)&&staff(S.me).admin);
 const win = id => WINDOWS.find(w=>w.id===id);
 // residents can carry a captured photo (data-URL); otherwise fall back to colored initials.
@@ -3253,7 +3360,7 @@ function clearShiftPresence(id){ if(S && S.shiftPresence && id) delete S.shiftPr
 // signed in on this device is invisible to the app.
 function otherStaffPresent(){
   const sid=shiftIdNow(), pres=(S&&S.shiftPresence)||{};
-  return allStaff().filter(s=>s.id!==S.me && pres[s.id] && pres[s.id].shift_id===sid);
+  return allStaff().filter(s=>!s.inactive && s.id!==S.me && pres[s.id] && pres[s.id].shift_id===sid);
 }
 function latestCountIn(shiftId){
   return (S.controlledCounts||[]).filter(c=>c.kind==='count_in' && c.bracket_shift_id===shiftId)
@@ -3338,12 +3445,12 @@ function presenceClearModal(m,r,opts){
     S.presenceClears=S.presenceClears||[];
     S.presenceClears.unshift({id:newId('prc'), shift_id:shiftIdNow(), at:nowISO(), cleared_id:who.id, by:S.me, reason:why});
     save();
-    logActivity(`${me.name.split(' ')[0]} marked ${who.name.split(' ')[0]} as left the shift (${why})`, 'var(--warn)');
+    logActivity(`${staffShort(me)} marked ${staffShort(who)} as left the shift (${why})`, 'var(--warn)');
     closeModal(); narcoticModal(m,r,opts);
   };
 }
 function administratorContact(){
-  const admins=allStaff().filter(x=>x.admin);
+  const admins=allStaff().filter(x=>x.admin && !x.support && !x.inactive);
   const a=admins.find(x=>x.phone && x.phone!=='—' && String(x.phone).trim());
   if(a) return {name:a.name, phone:String(a.phone).trim()};
   return {name:(admins[0]&&admins[0].name)||'the administrator', phone:String(FACILITY.phone||'').trim()};
@@ -3430,6 +3537,7 @@ window.addEventListener('hashchange',()=>{ parseHash(); render(); });
 const TITLES={home:'Home',medpass:'Med Pass',residents:'Residents / EHR',resident:'Resident',tasks:'Tasks & ADLs',more:'More',
   forms:'Forms & Documents',incidents:'Incidents',reports:'Reports',signature:'Digital Signature',pharmacy:'Pharmacy',fax:'Fax',admin:'Facility & Settings',plans:'Plans & Upgrade'};
 function render(){
+  if(isTech()){ renderTech(); return; }   // Tech has one screen; every other route resolves to it
   _photoRegistry=[]; // full re-render — safe point to reset the full-res photo lookup (see regPhoto)
   let v=route.view;
   // route guard: non-admins cannot reach admin-only sections by any path (direct hash, nav click, etc.)
@@ -3575,7 +3683,7 @@ function viewHome(){
   ${outboxCardHtml('top')}
   <div class="hero">
     <div class="hero-fac">${esc(FACILITY.name)}</div>
-    <h2>${greet}, ${esc(me.name.split(' ')[0])}</h2>
+    <h2>${greet}, ${esc(staffShort(me))}</h2>
     <div class="sub">${new Date().toLocaleDateString(undefined,{weekday:'long',month:'long',day:'numeric'})}</div>
     <div class="hero-actions">
       <div class="shiftbadge">${I.sun} ${esc(currentShift())} Shift · ${esc((SHIFTS.find(s=>s.n===currentShift())||{}).t||'')}</div>
@@ -3651,7 +3759,7 @@ function activityLogRowsHtml(limit){
   const list=(S.feed||[]).slice(0, limit||100);
   if(!list.length) return `<div class="muted small" style="padding:14px">No activity recorded yet.</div>`;
   return list.map(e=>{
-    const who=staff(e.by)?staff(e.by).name.split(' ')[0]:(e.by||'—');
+    const who=staff(e.by)?staffShort(staff(e.by)):(e.by||'—');
     const when = e.at ? fmtTimestampDisplay(e.at) : esc(e.time||'');   // .time = legacy pre-ISO entries, tolerated not reinterpreted
     return `<div class="kv" style="padding:6px 14px;border-bottom:1px solid var(--line)"><span class="k" style="max-width:65%">${esc(e.text||'')}</span><span class="v tiny muted">${esc(who)} · ${when}</span></div>`;
   }).join('');
@@ -3893,7 +4001,7 @@ function viewResident(id){
         <div class="field grow" style="margin-top:0"><label>Amount (mL)</label><input type="number" min="0" id="ioFluidAmt" placeholder="e.g. 120"></div>
         <button class="btn btn-brand btn-sm" data-act="logfluid" data-res="${id}" style="margin-bottom:2px">${I.plus} Log</button>
       </div>
-      ${fluidsToday.length?fluidsToday.slice().reverse().map(f=>`<div class="kv"><span class="k">${esc(f.at)}</span><span class="v">${esc(f.amt)} mL · ${esc(staff(f.by)?staff(f.by).name.split(' ')[0]:f.by)}</span></div>`).join(''):'<div class="tiny muted mt8">No fluids logged today.</div>'}
+      ${fluidsToday.length?fluidsToday.slice().reverse().map(f=>`<div class="kv"><span class="k">${esc(f.at)}</span><span class="v">${esc(f.amt)} mL · ${esc(staff(f.by)?staffShort(staff(f.by)):f.by)}</span></div>`).join(''):'<div class="tiny muted mt8">No fluids logged today.</div>'}
     </div>
     <div class="card pad mt16">
       <div class="between" style="margin-bottom:6px"><h3 style="font-size:15px">Bowel movements</h3><button class="btn btn-soft btn-sm" data-act="logbm" data-res="${id}">${I.plus} Log BM</button></div>
@@ -3906,7 +4014,7 @@ function viewResident(id){
       <div class="tiny muted" style="margin-bottom:8px">Wounds, skin, or other areas tracked over time — each entry is a separate dated record.</div>
       ${photos.length?photos.map(p=>`<div class="row gap12" style="padding:10px 2px;border-bottom:1px solid var(--line-soft)">
         <img src="${photoThumbSrc(p.photo)}" alt="${esc(p.area)}" style="width:72px;height:72px;object-fit:cover;border-radius:10px;border:1px solid var(--line);flex:none;cursor:zoom-in" data-viewphoto="${regPhoto(p.photo,p.area)}">
-        <div class="grow"><b style="color:var(--ink)">${esc(p.area)}</b><div class="tiny muted">${esc(p.date)} · ${esc(staff(p.by)?staff(p.by).name.split(' ')[0]:p.by)}</div>${p.note?`<div class="small" style="color:var(--body);margin-top:2px">${esc(p.note)}</div>`:''}</div>
+        <div class="grow"><b style="color:var(--ink)">${esc(p.area)}</b><div class="tiny muted">${esc(p.date)} · ${esc(staff(p.by)?staffShort(staff(p.by)):p.by)}</div>${p.note?`<div class="small" style="color:var(--body);margin-top:2px">${esc(p.note)}</div>`:''}</div>
       </div>`).join(''):'<div class="muted small">No documented photos yet.</div>'}
     </div>`;
   } else if(resTab==='tasks'){
@@ -3915,14 +4023,14 @@ function viewResident(id){
     const item=(type,label)=>{ const last=todayEntry(type);
       return `<div class="between" style="padding:10px 2px;border-bottom:1px solid var(--line-soft)">
         <span class="small strong" style="color:var(--ink)">${esc(label)}</span>
-        <span class="row gap8">${last?`<span class="pill p-ok">${I.check} ${esc(last.at)} · ${esc(staff(last.by)?staff(last.by).name.split(' ')[0]:last.by)}</span>`:''}<button class="btn btn-soft btn-sm" data-act="logadl" data-res="${id}" data-adltype="${type}">${I.plus} Log</button></span>
+        <span class="row gap8">${last?`<span class="pill p-ok">${I.check} ${esc(last.at)} · ${esc(staff(last.by)?staffShort(staff(last.by)):last.by)}</span>`:''}<button class="btn btn-soft btn-sm" data-act="logadl" data-res="${id}" data-adltype="${type}">${I.plus} Log</button></span>
       </div>`; };
     body=`<div class="card pad">
       <div class="tiny muted" style="margin-bottom:6px">One tap logs it with your name and the time — no pre-assignment needed.</div>
       ${ADL_TYPES.map(t=>item(t.id,t.label)).join('')}
     </div>
     <div class="section-title"><h2 style="font-size:14px">History</h2></div>
-    <div class="card pad">${log.length?log.slice(0,15).map(t=>`<div class="kv"><span class="k">${esc(ADL_LABEL[t.type]||t.type)}${t.note?' — '+esc(t.note):''}</span><span class="v">${esc(t.date)} · ${esc(t.at)} · ${esc(staff(t.by)?staff(t.by).name.split(' ')[0]:t.by)}</span></div>`).join(''):'<div class="muted small">No ADL entries logged yet.</div>'}</div>`;
+    <div class="card pad">${log.length?log.slice(0,15).map(t=>`<div class="kv"><span class="k">${esc(ADL_LABEL[t.type]||t.type)}${t.note?' — '+esc(t.note):''}</span><span class="v">${esc(t.date)} · ${esc(t.at)} · ${esc(staff(t.by)?staffShort(staff(t.by)):t.by)}</span></div>`).join(''):'<div class="muted small">No ADL entries logged yet.</div>'}</div>`;
   } else if(resTab==='notes'){
     body=`<div class="card pad">
       <button class="btn btn-soft btn-sm" data-act="addnote" data-res="${id}">${I.plus} Add progress note</button>
@@ -3938,7 +4046,7 @@ function viewResident(id){
         const key=assessKey(id,a.name); const photos=(S.assessmentPhotos[key]||[]);
         const ed=(S.assessmentData&&S.assessmentData[key])||null;
         const thumbs=photos.length?`<div class="thumbrow">${photos.map(p=>`<div class="thumb"><img src="${photoThumbSrc(p.photo)}" alt="${esc(p.area)}" style="cursor:zoom-in" data-viewphoto="${regPhoto(p.photo,p.area)}"><div class="tl">${esc(p.area)}</div><div class="td">${esc(p.date)}</div></div>`).join('')}</div>`:'';
-        const edStamp=ed&&ed.editedAt?`<div class="tiny" style="color:var(--ok-ink);font-weight:700;margin-top:4px">${I.check} Updated by ${esc(staff(ed.editedBy)?staff(ed.editedBy).name.split(' ')[0]:ed.editedBy)} · ${esc(ed.editedAt)}</div>`:'';
+        const edStamp=ed&&ed.editedAt?`<div class="tiny" style="color:var(--ok-ink);font-weight:700;margin-top:4px">${I.check} Updated by ${esc(staff(ed.editedBy)?staffShort(staff(ed.editedBy)):ed.editedBy)} · ${esc(ed.editedAt)}</div>`:'';
         return `<div style="padding:6px 0;border-bottom:1px solid var(--line-soft)">
           <div class="assess-row">
             <span class="row gap8 assess-info" style="min-width:0;flex:1"><span class="med-ico" style="width:32px;height:32px;flex:none">${I.chart}</span>
@@ -4035,7 +4143,7 @@ function houseTaskSection(){
     const last=todays.length?todays[todays.length-1]:null;
     return `<div class="between" style="padding:12px 4px;border-bottom:1px solid var(--line-soft)">
       <span class="small strong" style="color:var(--ink)">${esc(t.label)}</span>
-      <span class="row gap8">${last?`<span class="pill p-ok">${I.check} ${esc(last.at)} · ${esc(staff(last.by)?staff(last.by).name.split(' ')[0]:last.by)}</span>`:''}<button class="btn btn-soft btn-sm" data-act="loghouse" data-house="${t.id}">${I.plus} Log</button></span>
+      <span class="row gap8">${last?`<span class="pill p-ok">${I.check} ${esc(last.at)} · ${esc(staff(last.by)?staffShort(staff(last.by)):last.by)}</span>`:''}<button class="btn btn-soft btn-sm" data-act="loghouse" data-house="${t.id}">${I.plus} Log</button></span>
     </div>`;
   }).join('');
   return `<div class="section-title"><h2>House Tasks</h2><span class="small muted grow">Facility-level — not tied to a resident or a specific person</span></div><div class="card">${rows}</div>`;
@@ -4047,7 +4155,7 @@ function checklistSection(){
   <div class="section-title"><h2>Caregiver Checklists</h2></div>
   <div class="card pad">
     <div class="between" style="margin-bottom:6px"><h3 style="font-size:15px">Fridge / freezer temperature log</h3><button class="btn btn-soft btn-sm" data-act="logfridge">${I.plus} Log reading</button></div>
-    ${fridge.length?fridge.map(f=>`<div class="kv"><span class="k">${esc(f.label)}</span><span class="v">${esc(f.temp)}°F · ${esc(f.date)} ${esc(f.at)} · ${esc(staff(f.by)?staff(f.by).name.split(' ')[0]:f.by)}</span></div>`).join(''):'<div class="tiny muted">No readings logged yet.</div>'}
+    ${fridge.length?fridge.map(f=>`<div class="kv"><span class="k">${esc(f.label)}</span><span class="v">${esc(f.temp)}°F · ${esc(f.date)} ${esc(f.at)} · ${esc(staff(f.by)?staffShort(staff(f.by)):f.by)}</span></div>`).join(''):'<div class="tiny muted">No readings logged yet.</div>'}
   </div>
   <div class="card pad mt16">
     <div class="between" style="margin-bottom:6px"><h3 style="font-size:15px">Inventory</h3><button class="btn btn-soft btn-sm" data-act="addinvitem">${I.plus} Add item</button></div>
@@ -4353,7 +4461,7 @@ function viewForms(){
     <td><span class="strong">${esc(d.name)}</span></td>
     <td>${esc(d.cat)}</td>
     <td>${scopeLink(d.rid)}</td>
-    <td><div class="avatarcell">${avatar(staff(d.owner),'a-sm')}<span class="small">${esc(staff(d.owner).name.split(' ')[0])}</span></div></td>
+    <td><div class="avatarcell">${avatar(staff(d.owner),'a-sm')}<span class="small">${esc(staffShort(staff(d.owner)))}</span></div></td>
     <td>${expiryPill(d)}</td>
     <td>${docStatusPill(d.status)}</td>
   </tr>`).join('');
@@ -4602,7 +4710,7 @@ function marReportHtml(rid, opts){
       <td><b>${esc(e.name)} ${esc(e.dose)}</b>${flags.length?` <span class="mar-flag">${esc(flags.join(' · '))}</span>`:''}</td>
       <td>${esc(e.route||'—')}</td>
       <td>${marStatusBadge(e.status)}</td>
-      <td>${esc(by?by.name.split(' ')[0]:(e.by||'—'))}</td>
+      <td>${esc(by?staffShort(by):(e.by||'—'))}</td>
       <td>${witCell}</td>
       <td>${notes||'—'}</td>
     </tr>`; }).join('')
@@ -4611,7 +4719,7 @@ function marReportHtml(rid, opts){
   let ssFoot='';
   if(hasSS){
     const sids=[...new Set(entries.filter(e=>e.witnessWaiver && e.shiftId).map(e=>e.shiftId))];
-    const nm2=id=>{ const w=staff(id); return w?w.name.split(' ')[0]:id; };
+    const nm2=id=>{ const w=staff(id); return w?staffShort(w):id; };
     // 2026-12-01: say exactly what happened. "Two-person" is claimed only
     // for a count that really had two signers; a single-person or missing count is named as such.
     let allTwo=true;
@@ -4901,7 +5009,7 @@ function fileIncidentModal(prefill){
       return `<div class="row gap8" style="align-items:center;margin-bottom:6px">
         <label class="chip ${n.notified?'on':''}" style="cursor:pointer;flex:1" data-notifkey="${k}"><input type="checkbox" id="notif_${k}_chk" ${n.notified?'checked':''} style="display:none">${esc(lbl)} notified</label>
         <input type="time" id="notif_${k}_time" value="${esc(n.at||'')}" style="max-width:110px" ${n.notified?'':'disabled'}>
-        <select id="notif_${k}_by" style="max-width:140px" ${n.notified?'':'disabled'}>${allStaff().map(s=>`<option value="${s.id}" ${(n.by||S.me)===s.id?'selected':''}>${esc(s.name.split(' ')[0])}</option>`).join('')}</select>
+        <select id="notif_${k}_by" style="max-width:140px" ${n.notified?'':'disabled'}>${allStaff().filter(s=>!s.inactive).map(s=>`<option value="${s.id}" ${(n.by||S.me)===s.id?'selected':''}>${esc(staffShort(s))}</option>`).join('')}</select>
       </div>`;
     }).join('')}
     <div class="row gap8 mt16"><button class="btn btn-ghost btn-block" data-close>Cancel</button><button class="btn btn-brand btn-block" id="incSave">File incident</button></div>`);
@@ -5181,18 +5289,20 @@ function viewAdmin(){
   // admin role text (Administrator, or a custom edited title like "IT Admin") reads as
   // 'Administrator'. Checking for 'Nurse' rather than 'Administrator' so this stays correct even
   // after a staff member's role/title is edited to something that doesn't literally say "Administrator".
-  const permOf = s => s.admin?(s.role.includes('Nurse')?'Nurse · Admin':'Administrator'):(PERMS[s.id]||s.role);
+  const permOf = s => s.support?'Support · Admin':s.admin?(s.role.includes('Nurse')?'Nurse · Admin':'Administrator'):(PERMS[s.id]||s.role);
   // HR profiles are admin-only: non-admins get a locked row with no open affordance and no cred data.
   const userRows=allStaff().map(s=>{ const p=permOf(s); const ce=credWorst(s);
     return `<tr class="${admin?'rowlink':''}" ${admin?`data-hrprofile="${s.id}"`:''}>
     <td><div class="avatarcell">${avatar(s,'a-sm')}<span class="strong">${esc(s.name)}</span></div></td>
-    <td>${esc(s.role)}</td>
+    <td>${esc(s.role)}${s.inactive?' <span class="pill p-muted">Inactive</span>':''}</td>
     <td><span class="pill ${p==='Administrator'?'p-brand':p.includes('Admin')?'p-info':'p-muted'}">${esc(p)}</span></td>
     <td>${admin?(ce?credStatusPill(ce):'<span class="pill p-ok">'+I.check+' Valid</span>'):`<span class="pill p-muted">${I.lock} Locked</span>`}</td>
     <td style="text-align:right">${admin?`<span class="tiny" style="color:var(--brand-deep);font-weight:700">HR profile ${I.chevR}</span>`:''}</td>
   </tr>`;}).join('');
+  const techRow = techEnabled()?`<tr><td><div class="avatarcell"><span class="avatar a-sm" style="background:#2563EB">WT</span><span class="strong">${esc(TECH_NAME)}</span></div></td><td>${esc(TECH_ROLE)}</td><td><span class="pill p-info">Tech</span></td><td><span class="pill p-muted">Built in</span></td><td></td></tr>`:'';
   const editBtn = admin?`<button class="btn btn-ghost btn-sm" data-act="editfacility">Edit</button>`:`<button class="btn btn-ghost btn-sm" disabled title="Admins only">${I.lock} Edit</button>`;
-  const addStaffBtn = admin?`<button class="btn btn-brand btn-sm" data-act="onboardstaff">${I.plus} Add Staff Member</button>`:`<button class="btn btn-brand btn-sm" disabled title="Admins only">${I.lock} Add Staff Member</button>`;
+  const addSupportBtn = (admin && ServerMode.on && !(S.staff||[]).some(x=>x.support))?`<button class="btn btn-soft btn-sm" data-act="addsupport">${I.plus} Add Weeki Care support</button> `:'';
+  const addStaffBtn = admin?`${addSupportBtn}<button class="btn btn-brand btn-sm" data-act="onboardstaff">${I.plus} Add Staff Member</button>`:`<button class="btn btn-brand btn-sm" disabled title="Admins only">${I.lock} Add Staff Member</button>`;
   // credentials-expiring callout (admin only)
   let credAlert='';
   if(admin){
@@ -5201,7 +5311,7 @@ function viewAdmin(){
       credAlert=`<div class="card pad mt16" style="border-color:var(--warn-border);background:var(--warn-soft)">
         <div class="row gap8" style="align-items:flex-start"><span class="med-ico" style="width:34px;height:34px;background:transparent;color:var(--warn-ink)">${I.alert}</span>
         <div class="grow"><div class="strong" style="font-size:14px">${flags.length} staff credential${flags.length>1?'s':''} expiring or expired</div>
-        <div class="small" style="color:var(--warn-ink);margin-top:3px">${flags.slice(0,4).map(f=>`${esc(f.s.name.split(' ')[0])} — ${esc(f.c.name)} (${expiryText(credDaysRemaining(f.c))})`).join(' · ')}${flags.length>4?` · +${flags.length-4} more`:''}</div></div></div></div>`;
+        <div class="small" style="color:var(--warn-ink);margin-top:3px">${flags.slice(0,4).map(f=>`${esc(staffShort(f.s))} — ${esc(f.c.name)} (${expiryText(credDaysRemaining(f.c))})`).join(' · ')}${flags.length>4?` · +${flags.length-4} more`:''}</div></div></div></div>`;
     }
   }
   const idleMins = S.idleLockMinutes||5;
@@ -5229,7 +5339,7 @@ function viewAdmin(){
   <div class="section-title"><h2>Staff &amp; user management</h2><div class="row gap8">${addStaffBtn}</div></div>
   <div class="card"><div class="tablewrap"><table class="dtable">
     <thead><tr><th>Name</th><th>Role</th><th>Permission level</th><th>Credentials</th><th></th></tr></thead>
-    <tbody>${userRows}</tbody>
+    <tbody>${userRows}${techRow}</tbody>
   </table></div></div>
   ${admin?'':`<div class="small muted mt8" style="text-align:center">${I.lock} HR profiles, credentials, and staff onboarding are visible to administrators only.</div>`}
 
@@ -5827,7 +5937,7 @@ function fmtDateOnlyDisplay(iso){
 function historyHtml(hist){
   if(!hist || !hist.length) return '';
   const rows=hist.map(h=>{
-    const who=staff(h.by)?staff(h.by).name.split(' ')[0]:(h.by||'—');
+    const who=staff(h.by)?staffShort(staff(h.by)):(h.by||'—');
     const reasonHtml = h.reason ? ` — <i>${esc(h.reason)}</i>` : (h.supersedes===null ? ' <span class="tiny muted">(initial entry)</span>' : '');
     const migratedHtml = h.migrated ? ' <span class="tiny muted">[migrated]</span>' : '';
     // 2026-12-01: a baseline row's timestamp is when the form was first OPENED,
@@ -6102,15 +6212,144 @@ function hrProfileModal(id){
 // staff edit — name / role-title / phone / email / employee status. Same convention as the
 // resident Face Sheet editor: a modal of pre-filled .field inputs, Save mutates the record
 // object in place (staff(id) returns the live S.staff entry, same reference pattern as res(rid)).
+// Server mode has no onboarding wizard (the server holds the accounts), so the Weeki Care support account is added here,
+// by the support person typing a username, a password and a PIN. The name and label are fixed, never typed.
+function serverSupportModal(){
+  openModal(`<h3>Add Weeki Care support</h3>
+    <p class="small muted">The Weeki Care support person types these. The facility does not choose them and does not need to know them.</p>
+    <div class="field"><label>Username</label><input id="ssUser" autocomplete="off" autocapitalize="off" spellcheck="false"></div>
+    <div class="row gap8"><div class="field grow"><label>Password (8 or more characters)</label><input id="ssPass" type="password" autocomplete="new-password"></div>
+    <div class="field grow"><label>Confirm password</label><input id="ssPass2" type="password" autocomplete="new-password"></div></div>
+    <div class="row gap8"><div class="field grow"><label>Sign-in PIN</label><input id="ssPin" class="pin-input" ${pinInputAttrs()}></div>
+    <div class="field grow"><label>Confirm PIN</label><input id="ssPin2" class="pin-input" ${pinInputAttrs()}></div></div>
+    <div class="pin-error hidden" id="ssErr"></div>
+    <div class="row gap8 mt16"><button class="btn btn-ghost btn-block" data-close>Cancel</button><button class="btn btn-brand btn-block" id="ssGo">Add support account</button></div>`);
+  wire();
+  [$('#ssPin'),$('#ssPin2')].forEach(el=>el.oninput=()=>{ el.value=el.value.replace(/\D/g,'').slice(0,4); });
+  const err=(m)=>{ $('#ssErr').textContent=m; $('#ssErr').classList.remove('hidden'); };
+  $('#ssGo').onclick=async()=>{
+    const b=$('#ssGo'); if(b.disabled) return;
+    const username=$('#ssUser').value.trim(), password=$('#ssPass').value, pin=$('#ssPin').value;
+    if(!username) return err('Type a username.');
+    if(password.length<8) return err('The password needs 8 or more characters.');
+    if(password!==$('#ssPass2').value) return err('The two passwords do not match.');
+    if(!/^\d{4}$/.test(pin) || pin!==$('#ssPin2').value) return err('The two PINs must match (4 digits).');
+    b.disabled=true;
+    let res; try{ res=await ServerAdapter.send({method:'POST', path:'/api/profiles/support', body:{full_name:SUPPORT_STAFF_NAME, label:SUPPORT_STAFF_ROLE, username, password, pin}}); }
+    catch(e){ b.disabled=false; return err('No connection to the server. Nothing was added.'); }
+    if(res.status===409){ b.disabled=false; return err('A support account already exists, or that username is taken.'); }
+    if(res.status===403){ b.disabled=false; return err('Only a facility admin can add the support account.'); }
+    if(res.status<200 || res.status>=300 || !res.ack){ b.disabled=false; return err('The server did not accept this. Nothing was added.'); }
+    try{ await ServerMode.hydrate(); }catch(e){}
+    logActivity(`Weeki Care support account added: ${SUPPORT_STAFF_NAME}`, 'var(--brand)');
+    if(route.view==='admin') render();
+    // The recovery code is made by the SUPPORT account, never the facility admin: sign in as support for this one call, then drop that token.
+    // The admin's own token is put back after, and the code never passes through the admin's session.
+    $('#ssGo').textContent='Making the recovery code...';
+    const mint=await mintSupportCode(username, password);
+    if(!mint.code){ closeModal(); toast('warn','Support account added, but its recovery code could not be made. Ricky makes it from the support account\'s own settings after signing in.'); return; }
+    const code=mint.code;
+    serverCodeScreen(code, {title:'Ricky: write down your recovery code', lead:`This is Ricky's own recovery code. It is the only way to reset Ricky's PIN or password if they are forgotten. It is shown once and the facility does not get a copy.`, done:'Done', after:()=>{ toast('ok','Weeki Care support account added.'); }});
+  };
+}
+// Signs in AS the support account (username and password typed by the support person), asks the server to mint its recovery code,
+// and puts the facility admin's token back. While this runs the app sends nothing else under either token (ServerMode.swapping).
+async function mintSupportCode(username, password){
+  const adminTok=ServerMode.tok, adminMe=ServerMode.me;
+  ServerMode.swapping=true; ServerMode.tok=null;
+  let code=null, err=null;
+  try{
+    const lg=await ServerAdapter.send({method:'POST', path:'/api/auth/login', body:{username, password}});
+    if(lg.status!==200 || !lg.body || !lg.body.accessToken) err='signin';
+    else {
+      ServerMode.tok=lg.body.accessToken;
+      const r=await ServerAdapter.send({method:'POST', path:'/api/account/support-recovery-code', body:{}});
+      if(r.status===200 && r.ack && r.body && typeof r.body.recoveryCode==='string') code=r.body.recoveryCode; else err='mint'+r.status;
+    }
+  }catch(e){ err='net'; }
+  finally{ ServerMode.tok=adminTok; ServerMode.me=adminMe; ServerMode.swapping=false; }   // no session id to revoke: login without a device id issues none
+  return {code, err};
+}
+// The support account makes a NEW code for itself (the old one stops working at once). Only reachable while signed in as support.
+async function serverRotateOwnCode(){
+  const me=staff(S.me); if(!ServerMode.on || !me || !me.support) return;
+  let r; try{ r=await ServerAdapter.send({method:'POST', path:'/api/account/support-recovery-code', body:{}}); }
+  catch(e){ toast('err','No connection to the server. The old code still works.'); return; }
+  if(r.status!==200 || !r.ack || !r.body || typeof r.body.recoveryCode!=='string'){ toast('err', r.status===403 ? 'Only the Weeki Care support account can make this code.' : 'The server did not make a new code. The old one still works.'); return; }
+  serverCodeScreen(r.body.recoveryCode, {title:'Ricky: write down your NEW recovery code', lead:'The old code no longer works. This new one is the only way to recover next time. It is shown once and the facility does not get a copy.', done:'Done', after:()=>{ closeModal(); toast('ok','New recovery code made.'); }});
+}
+// A recovery code from the server, shown once. The sheet has no cancel and ignores taps outside it, so the code cannot be lost by accident:
+// Done stays off until the box is ticked. The code is kept nowhere in the app after this screen closes.
+function serverCodeScreen(code, o){
+  openModal(`<h3>${esc(o.title)}</h3>
+    <div class="infobox" style="text-align:left"><span class="wi">${I.user}</span><div class="wt">${esc(o.lead)}</div></div>
+    <div class="field" style="text-align:left"><label>Support recovery code</label>
+      <div id="svCode" style="font-size:21px;font-weight:800;letter-spacing:1.5px;text-align:center;padding:14px;background:var(--bg);border:1.5px solid var(--line);border-radius:12px;color:var(--ink)">${esc(code)}</div></div>
+    <label class="row gap8" style="margin-top:14px;cursor:pointer"><input type="checkbox" id="svCodeAck" style="width:26px;height:26px;flex:none"><span class="small">Ricky has written this code down.</span></label>
+    <div class="row gap8 mt16"><button class="btn btn-brand btn-block" id="svCodeDone" disabled>${esc(o.done||'Done')}</button></div>`);
+  const ov=$('#overlay'); const fresh=ov.cloneNode(true); fresh.style.zIndex='200'; ov.replaceWith(fresh);   // drops the tap-outside-to-close listener
+  $('#svCodeAck').onchange=(e)=>{ $('#svCodeDone').disabled=!e.target.checked; };
+  $('#svCodeDone').onclick=()=>{ if($('#svCodeDone').disabled) return; closeModal(); if(o.after) o.after(); };
+}
+// Support recovery against the server: a forgotten support PIN or password, reset with the recovery code. Public route, so it is
+// reached from the sign-in screen. The server answers with a NEW code (the used one is dead), shown once.
+function showServerSupportRecover(){
+  $('#login').classList.add('hidden'); $('#staffPinGate').classList.remove('hidden');
+  $('#staffPinCard').innerHTML=`
+    <div class="login-logo">${I.logo}<span class="word">Weeki Care</span></div>
+    <div class="login-sub">Weeki Care support: recover access</div>
+    <div class="field" style="text-align:left"><label>Support recovery code</label><input id="srCode" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX-XXXX-XXXX"></div>
+    <div class="row gap8"><div class="field grow" style="text-align:left"><label>New PIN (optional)</label><input id="srPin" class="pin-input" style="height:48px;font-size:20px;letter-spacing:8px;padding:0 8px 0 16px;box-sizing:border-box" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="off" data-lpignore="true" data-1p-ignore="true"></div>
+    <div class="field grow" style="text-align:left"><label>New password (optional)</label><input id="srPass" style="height:48px;box-sizing:border-box" type="password" autocomplete="new-password"></div></div>
+    <div class="small muted" style="text-align:left">Set a new PIN, a new password, or both.</div>
+    <div class="pin-error hidden" id="srErr"></div>
+    <button class="btn-primary mt12" id="srGo">Recover access</button>
+    <div class="tech-backlink" id="srBack" role="button" tabindex="0">Back to sign-in</div>`;
+  const err=$('#srErr'); const fail=t=>{ err.textContent=t; err.classList.remove('hidden'); $('#srGo').disabled=false; };
+  $('#srPin').oninput=()=>{ $('#srPin').value=$('#srPin').value.replace(/\D/g,'').slice(0,4); };
+  $('#srBack').onclick=()=>{ $('#staffPinGate').classList.add('hidden'); showLogin(); };
+  $('#srGo').onclick=async()=>{
+    const b=$('#srGo'); if(b.disabled) return;
+    const code=$('#srCode').value.trim().toUpperCase(); let pin=$('#srPin').value; let pass=$('#srPass').value;
+    $('#srCode').value=''; $('#srPass').value='';
+    err.classList.add('hidden');
+    if(!code) return fail('Type the recovery code.');
+    if(!pin && !pass) return fail('Type a new PIN, a new password, or both.');
+    if(pin && !/^\d{4}$/.test(pin)) return fail('The PIN must be 4 digits.');
+    if(pass && pass.length<8) return fail('The password needs 8 or more characters.');
+    b.disabled=true;
+    const body={code}; if(pin) body.pin=pin; if(pass) body.password=pass; pin=null; pass=null;
+    let res; try{ res=await ServerAdapter.send({method:'POST', path:'/api/account/support-recover', body}); }
+    catch(e){ return fail((e&&e.network)?'Cannot reach the server. Nothing was changed.':'Could not recover. Nothing was changed.'); }
+    if(res.status===429) return fail('Too many tries. Wait a few minutes.');
+    if(res.status===401) return fail('That code was not accepted, or the support account is not available. After 5 wrong tries recovery locks for 15 minutes.');
+    if(res.status===400) return fail('The server did not accept the new PIN or password. Use a 4-digit PIN and a password of 8 or more characters.');
+    if(res.status!==200 || !res.ack || !res.body || res.body.ok!==true || typeof res.body.recoveryCode!=='string') return fail('The server did not accept this. Nothing was changed.');
+    $('#staffPinGate').classList.add('hidden'); showLogin();
+    serverCodeScreen(res.body.recoveryCode, {title:'Ricky: write down your NEW recovery code', lead:'The code you just used no longer works. This new one is the only way to recover next time. It is shown once and the facility does not get a copy.', done:'Done', after:()=>{ toast('ok','Support access recovered. Sign in with the new PIN or password.'); }});
+  };
+  $('#srCode').focus();
+}
+// Server mode: a facility admin setting someone's sign-in PIN. The server refuses this for the support account (403); say so plainly.
+async function serverSetStaffPin(id, pin){
+  const res=await ServerAdapter.send({method:'POST', path:'/api/account/pin', body:{profileId:id, pin:String(pin)}});
+  if(res.status===403){ const sup=(S.staff||[]).find(x=>x.id===id&&x.support); return {ok:false, refused:true, message: sup ? 'Only the Weeki Care support person can change the support account\'s PIN, password or username, by signing in as that account. If it was forgotten, use the support recovery code.' : 'The server will not let you change that PIN.'}; }
+  if(res.status===400) return {ok:false, message:'The server did not accept that PIN. Use 4 digits.'};
+  if(res.status<200 || res.status>=300 || !res.ack) return {ok:false, message:'The server did not accept this. Nothing was changed.'};
+  return {ok:true};
+}
 function staffEditModal(id){
   if(!isAdmin()) return toast('warn','Editing staff is restricted to admins');
-  const s=staff(id); if(!s) return;
+  const s=staff(id); if(!s || s.tech) return;   // the built-in Tech account has no edit screen
   openModal(`
     <h3>Edit staff member</h3>
     <p class="small muted">Update this person's info. Role/title is free text — it's a display
       label; it does not by itself grant or remove admin access.</p>
-    <div class="field"><label>Full name</label><input id="seName" value="${esc(s.name)}"></div>
-    <div class="field"><label>Role / title</label><input id="seRole" value="${esc(s.role)}" placeholder="e.g. Caregiver · Day"></div>
+    ${s.support?`<div class="small muted" style="margin-bottom:8px">This is the Weeki Care support account. Its name and label are fixed so the record always shows who acted.</div>`:''}
+    ${s.support
+      ? `<div class="field"><label>Full name</label><div class="ro-text" id="seNameRO">${esc(s.name)}</div></div><div class="field"><label>Role / title</label><div class="ro-text" id="seRoleRO">${esc(s.role)}</div></div>`
+      : `<div class="field"><label>Full name</label><input id="seName" value="${esc(s.name)}"></div>
+    <div class="field"><label>Role / title</label><input id="seRole" value="${esc(s.role)}" placeholder="e.g. Caregiver · Day"></div>`}
     <div class="row gap8">
       <div class="field grow"><label>Phone</label><input id="sePhone" value="${esc(s.phone||'')}"></div>
       <div class="field grow"><label>Status</label><select id="seStatus">
@@ -6119,35 +6358,68 @@ function staffEditModal(id){
       </select></div>
     </div>
     <div class="field"><label>Email</label><input id="seEmail" value="${esc(s.email||'')}"></div>
-    <div class="field">
-      <label>Sign-in PIN ${I.lock} Admin-provisioned</label>
+    ${(s.support && s.id!==S.me)?`<div class="field"><label class="lockline">Sign-in PIN ${I.lock}</label><div class="small muted">Only the Weeki Care support person can set or change this PIN, by signing in as this account. It cannot be set here.</div></div>`:`<div class="field">
+      <label class="lockline">Sign-in PIN ${I.lock} ${s.support?'Your own PIN':'Admin-provisioned'}</label>
       <div class="small muted" style="margin-bottom:6px">${staffPinIsSet(s) ? 'A PIN is set for this person. It cannot be viewed — set a new one to replace it.' : 'No PIN set yet — they cannot sign in until you set one here. Staff never set their own PIN.'}</div>
-      <div class="row gap8">
-        <input id="seNewPin" class="pin-input" style="max-width:90px" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true">
-        <input id="seNewPinConfirm" class="pin-input" style="max-width:90px" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" placeholder="Confirm">
+      <div class="pin-replace-row">
+        <input id="seNewPin" class="pin-input" style="max-width:90px" ${pinInputAttrs()}>
+        <input id="seNewPinConfirm" class="pin-input" style="max-width:90px" ${pinInputAttrs()}>
         <button class="btn btn-soft" id="seSetPin" type="button" style="flex:none">${staffPinIsSet(s)?'Replace PIN':'Set PIN'}</button>
       </div>
       <div class="pin-error hidden" id="sePinErr">PINs must match (4 digits).</div>
-    </div>
+    </div>`}
+    ${(s.support && s.id===S.me)?`<div class="field"><label>Recovery code</label><div class="small muted" style="margin-bottom:6px">Make a new recovery code if the old one was lost or seen by someone else. The old code stops working at once.</div><button class="btn btn-soft" id="seNewCode" type="button">Make a new recovery code</button></div>`:''}
+    ${(s.support && s.id!==S.me)?`<div class="field"><label>Support access</label><div class="small muted" style="margin-bottom:6px">${s.inactive?'This account is deactivated: it cannot sign in. Reactivate it to let Weeki Care support back in.':'Deactivate this account to stop Weeki Care support from signing in. You can reactivate it here at any time.'}</div><button class="btn ${s.inactive?'btn-soft':'btn-warn-outline'}" id="seSupToggle" type="button">${s.inactive?'Reactivate support access':'Deactivate support access'}</button></div><div style="height:28px"></div>`:''}
     <div class="row gap8 mt16"><button class="btn btn-ghost btn-block" data-close>Cancel</button><button class="btn btn-brand btn-block" id="seSave">Save changes</button></div>`);
   wire();
-  [$('#seNewPin'),$('#seNewPinConfirm')].forEach(el=>el.oninput=()=>{ el.value=el.value.replace(/\D/g,'').slice(0,4); });
-  $('#seSetPin').onclick=async()=>{
+  const supTog=$('#seSupToggle');
+  if($('#seNewCode')) $('#seNewCode').onclick=()=>{ if(ServerMode.on) serverRotateOwnCode(); else supportRotateOwnCodeLocal(); };
+  const flipSupport=async()=>{
+    const want=!s.inactive;
+    if(ServerMode.on){
+      let res; try{ res=await ServerAdapter.send({method:'PATCH', path:'/api/profiles/'+encodeURIComponent(s.id), body:{inactive:want}}); }
+      catch(e){ closeModal(); toast('err','No connection to the server, so nothing was changed.'); return; }
+      if(res.status===409){ closeModal(); toast('err','This is the last active facility admin, so it cannot be switched off.'); return; }
+      if(res.status===403 && !(res.body&&res.body.error==='account_inactive')){ closeModal(); toast('err','Not allowed. Only a facility admin can switch support access on or off, and the support account cannot switch itself off.'); return; }
+      if(res.status<200 || res.status>=300 || !res.ack){ closeModal(); toast('err','The server did not accept that change, so nothing was changed.'); return; }
+    }
+    s.inactive=want; const ok=save();
+    logActivity(`${s.inactive?'Deactivated':'Reactivated'} ${s.name}`, 'var(--warn)');
+    closeModal(); if(route.view==='admin') render();
+    if(ok) toast('ok', s.inactive?'Support access deactivated':'Support access reactivated');
+  };
+  if(supTog) supTog.onclick=()=>{
+    if(!s.support || s.id===S.me) return;
+    if(s.inactive){ flipSupport(); return; }
+    openModal(`<h3>Stop Weeki Care support from signing in?</h3><p class="small muted">Ricky will not be able to sign in or help until you turn this back on. You can reactivate it here at any time.</p><div class="row gap8 mt16"><button class="btn btn-ghost btn-block" id="seSupNo">Keep access</button><button class="btn btn-warn-outline btn-block" id="seSupYes">Deactivate</button></div>`);
+    $('#seSupNo').onclick=()=>staffEditModal(id);
+    $('#seSupYes').onclick=flipSupport;
+  };
+  [$('#seNewPin'),$('#seNewPinConfirm')].filter(Boolean).forEach(el=>el.oninput=()=>{ el.value=el.value.replace(/\D/g,'').slice(0,4); });
+  if($('#seSetPin')) $('#seSetPin').onclick=async()=>{
+    if(s.support && S.me!==s.id) return;   // only the signed-in support account sets its own PIN
     const p1=$('#seNewPin').value, p2=$('#seNewPinConfirm').value;
     if(p1.length!==4 || p1!==p2){ $('#sePinErr').classList.remove('hidden'); return; }
+    if(ServerMode.on){
+      let r; try{ r=await serverSetStaffPin(s.id, p1); }catch(e){ r={ok:false, message:(e&&e.network)?'No connection to the server. Nothing was changed.':'Could not set the PIN. Nothing was changed.'}; }
+      if(!r.ok){ toast('err', r.message); return; }
+      logActivity(`Admin set ${staffShort(s)}'s sign-in PIN`, 'var(--brand)');
+      toast('ok', `PIN set for ${staffShort(s)}. Give it to them directly, never over an insecure channel.`);
+      closeModal(); staffEditModal(id); return;
+    }
     await staffPinSet(s, p1);
-    logActivity(`Admin ${staffPinIsSet(s)?'replaced':'set'} ${s.name.split(' ')[0]}'s sign-in PIN`, 'var(--brand)');
-    toast('ok', `PIN set for ${s.name.split(' ')[0]} — give it to them directly, never over an insecure channel.`);
+    logActivity(`Admin ${staffPinIsSet(s)?'replaced':'set'} ${staffShort(s)}'s sign-in PIN`, 'var(--brand)');
+    toast('ok', `PIN set for ${staffShort(s)} — give it to them directly, never over an insecure channel.`);
     closeModal();
     staffEditModal(id);
   };
   $('#seSave').onclick=()=>{
-    const name=$('#seName').value.trim();
-    if(!name){ $('#seName').focus(); toast('warn','Name is required'); return; }
-    const role=$('#seRole').value.trim();
+    const name=s.support?s.name:$('#seName').value.trim();
+    if(!name){ $('#seName') && $('#seName').focus(); toast('warn','Name is required'); return; }
+    const role=s.support?s.role:($('#seRole')?$('#seRole').value.trim():s.role);
     s.name=name; s.role=role||s.role; s.phone=$('#sePhone').value.trim();
     s.email=$('#seEmail').value.trim(); s.status=$('#seStatus').value;
-    s.init=initials(name);   // re-derive avatar initials from the (possibly new) name
+    if(!s.support) s.init=initials(name);   // re-derive avatar initials from the (possibly new) name
     const ok=save();
     logActivity(`Updated staff record for ${name.split(' ')[0]}`, 'var(--brand)');
     closeModal();
@@ -6230,7 +6502,7 @@ function serverAllergyOverrideModal(m,r,opts){
 function allergyModal(m,r,opts){
   opts=opts||{};
   if(ServerMode.on) return serverAllergyOverrideModal(m,r,opts);
-  const verifierCandidates = allStaff().filter(s=>s.id!==S.me);
+  const verifierCandidates = allStaff().filter(s=>s.id!==S.me && !s.inactive);
   openModal(`
     <div class="warnbox"><span class="wi">${I.alertBig}</span><div class="wt"><b>Allergy alert.</b> ${esc(r.name)} has a documented allergy to <b>${esc(m.allergyClass)}</b>. ${esc(m.name)} is a ${esc(m.allergyClass)}-class medication.</div></div>
     <h3 style="margin-top:16px">Do not administer without prescriber confirmation</h3>
@@ -6292,7 +6564,7 @@ function narcoticModal(m,r,opts){
   // block here with a clear message instead of rendering a <select> with zero options.
   // 2026-12-08: the server only accepts a Caregiver or Med Tech as witness (an admin or the DON
   // gets 422 narcotic_witness_ineligible), so the picker lists only those.
-  const witnessCandidates = allStaff().filter(s=>s.id!==S.me && isWitnessEligible(s));
+  const witnessCandidates = allStaff().filter(s=>s.id!==S.me && !s.inactive && isWitnessEligible(s));
   if(!witnessCandidates.length){
     openModal(`
       <h3>Controlled substance count ${I.lock}</h3>
@@ -6355,7 +6627,7 @@ function narcoticModal(m,r,opts){
         m.count=drift?srvCount:nc;
         recordMedEvent(m,'given',Object.assign({}, evOpts, {witnessId:witId}));
         const ok=save();
-        logActivity(`Gave narcotic ${m.name} to ${r.name.split(' ')[0]} · count now ${m.count} · witness ${witness.name.split(' ')[0]} (server-verified)${drift?' · COUNT DIFFERS FROM THE SERVER':''}`, 'var(--info)');
+        logActivity(`Gave narcotic ${m.name} to ${r.name.split(' ')[0]} · count now ${m.count} · witness ${staffShort(witness)} (server-verified)${drift?' · COUNT DIFFERS FROM THE SERVER':''}`, 'var(--info)');
         closeModal(); render();
         if(drift) return countDriftModal(m, r, nc, srvCount);
         if(ok) toast('ok',`${m.name} given · count ${nc}`);
@@ -6380,7 +6652,7 @@ function narcoticModal(m,r,opts){
     const evOpts=Object.assign({}, opts, {witnessId:witId, countAfter:nc, countBefore, countNote:dc.why||null});
     recordMedEvent(m,'given',evOpts);
     const ok=save();
-    logActivity(`Gave narcotic ${m.name} to ${r.name.split(' ')[0]} · count now ${nc} · witness ${witness.name.split(' ')[0]} (PIN-verified)`, 'var(--info)');
+    logActivity(`Gave narcotic ${m.name} to ${r.name.split(' ')[0]} · count now ${nc} · witness ${staffShort(witness)} (PIN-verified)`, 'var(--info)');
     closeModal(); render(); if(ok) toast('ok',`${m.name} given · count ${nc}`);
   };
 }
@@ -6450,7 +6722,7 @@ function controlledCountModal(o){
   if(!narcotics.length) return toast('warn','No controlled substances on file.');
   const me=staff(S.me);
   if(!me) return;
-  const everyone=allStaff();
+  const everyone=allStaff().filter(s=>!s.inactive);
   const now=new Date();
   const defKind = facilityParts(now).h>=12 ? 'count_in' : 'count_out';
   const optList=()=>`<option value="">Choose...</option>`+everyone.map(s=>`<option value="${s.id}">${esc(s.name)}</option>`).join('');
@@ -6585,7 +6857,7 @@ function controlledCountModal(o){
       count_single:single?1:0, single_reason:singleReason, counts, discrepancyCount:discrepancies.length});
     const ok=save();
     const label=kind==='count_in'?'count-in':'count-out';
-    logActivity(`Controlled substance ${label} recorded · ${single?`counted by ${outgoing.name.split(' ')[0]} alone (flagged: ${singleReason})`:`signed by ${outgoing.name.split(' ')[0]} & ${incoming.name.split(' ')[0]}`}${discrepancies.length?` · ${discrepancies.length} discrepancy`:''}`, (discrepancies.length||single)?'var(--danger)':'var(--brand)');
+    logActivity(`Controlled substance ${label} recorded · ${single?`counted by ${staffShort(outgoing)} alone (flagged: ${singleReason})`:`signed by ${staffShort(outgoing)} & ${incoming.name.split(' ')[0]}`}${discrepancies.length?` · ${discrepancies.length} discrepancy`:''}`, (discrepancies.length||single)?'var(--danger)':'var(--brand)');
     closeModal(); render();
     if(ok) toast((discrepancies.length||single)?'warn':'ok', discrepancies.length?`Count recorded — ${discrepancies.length} discrepancy flagged for the administrator`:(single?'Count recorded — flagged as a single-person count':'Count recorded — matched'));
     // review M-P4: a difference or a one-person count tells the caregiver to phone the administrator now.
@@ -6599,8 +6871,8 @@ function controlledCountHistoryHtml(){
     const s1=staff(c.outgoingId||c.signer1Id), s2=staff(c.incomingId||c.signer2Id), when=new Date(c.at);
     const kindLabel=c.kind==='count_in'?'Count-in':(c.kind==='count_out'?'Count-out':'Count');
     const who = c.count_single
-      ? `${esc(s1?s1.name.split(' ')[0]:c.signer1Id)} alone <b style="color:var(--danger-strong)">(single-person, flagged)</b>`
-      : `${esc(s1?s1.name.split(' ')[0]:c.signer1Id)} &amp; ${esc(s2?s2.name.split(' ')[0]:c.signer2Id)}`;
+      ? `${esc(s1?staffShort(s1):c.signer1Id)} alone <b style="color:var(--danger-strong)">(single-person, flagged)</b>`
+      : `${esc(s1?staffShort(s1):c.signer1Id)} &amp; ${esc(s2?staffShort(s2):c.signer2Id)}`;
     return `<div class="kv"><span class="k">${esc(kindLabel)} · ${esc(when.toLocaleString())}</span><span class="v">${who}${c.discrepancyCount?` · <b style="color:var(--danger-strong)">${c.discrepancyCount} discrepancy</b>`:' · matched'}</span></div>`;
   }).join('');
   return `<div class="section-title" style="margin-top:8px"><h2 style="font-size:14px">Recent shift-change counts</h2></div><div style="padding:0 14px 10px">${rows}</div>`;
@@ -6705,7 +6977,7 @@ function controlledOvernightData(now,sidArg){
   return {sid, win, doses, countIn, countOut, ended, review, overdue, singles, openDisc, nurses, pol, clears};
 }
 function controlledNightCardHtml(d, idAttr, showDisc){
-  const nm=id=>{ const s=staff(id); return s?s.name.split(' ')[0]:(id||'—'); };
+  const nm=id=>{ const s=staff(id); return s?staffShort(s):(id||'—'); };
   const t=iso=>fmtHM(new Date(iso));
   const countLine=(c,label,missing)=>{
     if(!c) return `<div class="kv"><span class="k">${label}</span><span class="v" style="color:var(--danger-strong)"><b>${missing}</b></span></div>`;
@@ -6773,7 +7045,7 @@ function controlledReviewModal(sid){
     if(!(await staffPinVerify(me, $('#rvPin').value.trim()))){ $('#rvErr').textContent='Incorrect PIN.'; $('#rvErr').classList.remove('hidden'); return; }
     S.controlledReviews=S.controlledReviews||[];
     S.controlledReviews.unshift({id:newId('crv'), shift_id:d.sid, at:nowISO(), by:S.me, doses:d.doses.length, had_count_out:!!d.countOut});
-    save(); logActivity(`Overnight controlled-substance review recorded · ${me.name.split(' ')[0]} · night of ${d.sid.slice(0,10)}`, 'var(--brand)');
+    save(); logActivity(`Overnight controlled-substance review recorded · ${staffShort(me)} · night of ${d.sid.slice(0,10)}`, 'var(--brand)');
     closeModal(); render(); toast('ok','Review recorded');
   };
 }
@@ -6798,7 +7070,7 @@ function controlledResolveModal(){
     const row=cnt&&cnt.counts.find(c=>c.medicationId===m.id);
     if(row) row.resolved={at:nowISO(), by:S.me, reason};
     closeOpenDisc(m,cid); save();
-    logActivity(`Controlled-substance discrepancy resolved · ${m.name} · ${me.name.split(' ')[0]}: ${reason}`, 'var(--brand)');
+    logActivity(`Controlled-substance discrepancy resolved · ${m.name} · ${staffShort(me)}: ${reason}`, 'var(--brand)');
     closeModal(); render(); toast('ok','Discrepancy resolved');
   };
 }
@@ -6832,7 +7104,7 @@ function controlledPolicyModal(){
     S.controlledPolicyLog=S.controlledPolicyLog||[];
     S.controlledPolicyLog.unshift({id:newId('cpl'), at:nowISO(), by:S.me, old:pol.value, new:val, reason, version});
     S.controlledPolicy=Object.assign({}, pol, {value:val, version});
-    save(); logActivity(`Controlled-substance witness policy changed: ${pol.value} to ${val} · ${me.name.split(' ')[0]}: ${reason}`, 'var(--warn)');
+    save(); logActivity(`Controlled-substance witness policy changed: ${pol.value} to ${val} · ${staffShort(me)}: ${reason}`, 'var(--warn)');
     closeModal(); render(); toast('ok','Policy saved');
   };
 }
@@ -6991,10 +7263,10 @@ function requestSigModal(docId){
         <option value="Susan Whitfield (family)">Susan Whitfield (family)</option>
         <option value="Grace Kim (family)">Grace Kim (family)</option>
         <option value="Dr. A. Mensah (prescriber)">Dr. A. Mensah (prescriber)</option>
-        ${allStaff().map(s=>`<option value="${esc(s.name)}">${esc(s.name)} (staff)</option>`).join('')}
+        ${allStaff().filter(s=>!s.inactive).map(s=>`<option value="${esc(s.name)}">${esc(s.name)} (staff)</option>`).join('')}
       </select>` : `
       <input id="sgTo" list="sgToStaff" placeholder="Family member, prescriber, or staff name" autocomplete="off">
-      <datalist id="sgToStaff">${allStaff().map(s=>`<option value="${esc(s.name)}">`).join('')}</datalist>
+      <datalist id="sgToStaff">${allStaff().filter(s=>!s.inactive).map(s=>`<option value="${esc(s.name)}">`).join('')}</datalist>
       <div class="tiny muted mt4">Type a name — staff members on file appear as suggestions.</div>`}
     </div>
     <div class="row gap8 mt16"><button class="btn btn-ghost btn-block" data-close>Cancel</button><button class="btn btn-brand btn-block" id="sgSend">Send request</button></div>`);
@@ -7042,7 +7314,7 @@ function docPendingAlert(){
   const list=medsDocPending(); if(!list.length) return '';
   const rows=list.map(m=>{ const r=res(m.rid);
     return `<div class="kv" style="align-items:flex-start"><span class="row gap8" style="min-width:0"><span class="med-ico" style="width:30px;height:30px;background:transparent;color:var(--warn-ink);flex:none">${I.rx}</span>
-      <span style="min-width:0"><b style="color:var(--ink)">${esc(m.name)} ${esc(m.dose)}</b><br><span class="tiny muted"><span class="reslink" data-res="${esc(m.rid)}">${esc(r?r.name:'—')}${r?' · '+esc(r.room):''}</span> · added ${esc(fmtTimestampDisplay(m.addedAt)||'')}${m.docPendingBy?' by '+esc(staff(m.docPendingBy)?staff(m.docPendingBy).name.split(' ')[0]:m.docPendingBy):''}</span></span></span>
+      <span style="min-width:0"><b style="color:var(--ink)">${esc(m.name)} ${esc(m.dose)}</b><br><span class="tiny muted"><span class="reslink" data-res="${esc(m.rid)}">${esc(r?r.name:'—')}${r?' · '+esc(r.room):''}</span> · added ${esc(fmtTimestampDisplay(m.addedAt)||'')}${m.docPendingBy?' by '+esc(staff(m.docPendingBy)?staffShort(staff(m.docPendingBy)):m.docPendingBy):''}</span></span></span>
       <button class="btn btn-warn btn-sm" data-meddoc="${esc(m.id)}">${I.doc} Attach doc</button></div>`;}).join('');
   return `<div class="card pad mt16" style="border-color:var(--warn-border);background:var(--warn-soft)">
     <div class="row gap8" style="align-items:flex-start"><span class="med-ico" style="width:34px;height:34px;background:transparent;color:var(--warn-ink);flex:none">${I.alert}</span>
@@ -7057,7 +7329,7 @@ function shiftHandoffBanner(){
   const by=staff(last.by);
   return `<div class="card pad mt16" style="border-color:var(--line);background:var(--info-soft)">
     <div class="row gap8" style="align-items:flex-start"><span class="med-ico" style="width:34px;height:34px;background:transparent;color:var(--info);flex:none">${I.doc}</span>
-      <div class="grow"><div class="strong" style="font-size:14px">Handoff from ${esc(by?by.name.split(' ')[0]:last.by)} · ${esc(last.at)}</div>
+      <div class="grow"><div class="strong" style="font-size:14px">Handoff from ${esc(by?staffShort(by):last.by)} · ${esc(last.at)}</div>
       <div class="small" style="margin-top:2px;white-space:pre-wrap">${esc(last.text)}</div></div></div></div>`;
 }
 function createMedRecord(d){
@@ -7209,7 +7481,7 @@ function emergencyModal(rid){
 function emergencyCalling(rid){
   emergencyDial();   // isolated; no-op in the demo (EMERGENCY_LIVE=false)
   const f=FACILITY, r=rid?res(rid):null, me=staff(S.me);
-  logActivity(`EMERGENCY: 911 call initiated${r?` for ${r.name.split(' ')[0]} (${r.room})`:''}${me?` by ${me.name.split(' ')[0]}`:''} · ${fmtHM(new Date())}`,'var(--danger)');
+  logActivity(`EMERGENCY: 911 call initiated${r?` for ${r.name.split(' ')[0]} (${r.room})`:''}${me?` by ${staffShort(me)}`:''} · ${fmtHM(new Date())}`,'var(--danger)');
   save();
   const ov=document.getElementById('emov'); if(!ov) return;
   const resInfo=r?`<div class="eminfo"><h3>Resident — read to dispatcher</h3>
@@ -7337,6 +7609,7 @@ function handleAct(act,ds){
   else if(act==='lic624sent'){ markLic624Sent(ds.incident); }
   else if(act==='connectdrive') connectDrive();
   else if(act==='importocr') importOcrFlow();
+  else if(act==='addsupport'){ if(!isAdmin()) return toast('warn','Only a facility admin can add support access'); serverSupportModal(); }
   else if(act==='onboardstaff'){ if(!isAdmin()) return toast('warn','Onboarding staff is restricted to admins'); onboardStaffWizard(); }
   else if(act==='editfacility') editFacilityModal();
   else if(act==='outboxlist') outboxModal();
@@ -7393,6 +7666,7 @@ function toggleTheme(){
 }
 
 /* ---------- Toast ---------- */
+window.addEventListener('hashchange',()=>{ document.querySelectorAll('#toast .toast.welcome').forEach(t=>{ if(Date.now()-(t._born||0)>800) t.remove(); }); });
 function toast(type,msg){
   const ic=type==='ok'?I.check:type==='warn'?I.alert:type==='err'?I.x:I.check;
   const el=document.createElement('div'); el.className='toast '+type; el.setAttribute('role', type==='err'||type==='warn'?'alert':'status'); el.innerHTML=`${ic} ${esc(msg)}`;
@@ -7461,7 +7735,7 @@ function buildLogin(){
       // fixed literal in source — see boot()), and staff never self-set their own PIN, so the
       // demo needs SOME way to tell a tester what those values turned out to be. Demo build only.
       const creds=demoCredsForDisplay();
-      const staffLine=creds ? Object.entries(creds.staffPins).map(([id,pin])=>{ const s=staff(id); return `${s?s.name.split(' ')[0]:id} ${pin}`; }).join(' · ') : '';
+      const staffLine=creds ? Object.entries(creds.staffPins).map(([id,pin])=>{ const s=staff(id); return `${s?staffShort(s):id} ${pin}`; }).join(' · ') : '';
       note.textContent = `"More → Reset demo data" clears state${creds?` · Device PIN ${creds.devicePin} · Staff PINs: ${staffLine}`:''}`;
     } else {
       note.textContent = '';
@@ -7472,8 +7746,9 @@ function buildLogin(){
   // second facility's install would keep showing the first one's name on the login screen.
   const facName=$('#loginFacilityName');
   if(facName) facName.textContent = `Little spring of care · ${FACILITY.name}`;
+  const tl=$('#techLink'); if(tl){ tl.style.display = techEnabled()?'flex':'none'; tl.onclick=()=>showTechPinGate(); tl.onkeydown=(e)=>{ if(e.key==='Enter') showTechPinGate(); }; }
   const list=$('#caregiverList');
-  list.innerHTML=allStaff().map(s=>`<button class="caregiver" data-pick="${s.id}">${avatar(s,'a-md')}<div><div class="nm">${esc(s.name)}</div><div class="rl">${esc(s.role)}</div></div></button>`).join('');
+  list.innerHTML=allStaff().filter(s=>!s.inactive).map(s=>`<button class="caregiver" data-pick="${s.id}">${avatar(s,'a-md')}<div><div class="nm">${esc(s.name)}</div><div class="rl">${esc(s.role)}${s.support?' <span class="pill p-info role-support">Support</span>':''}</div></div></button>`).join('');
   let pick=null;
   list.querySelectorAll('[data-pick]').forEach(b=>b.onclick=()=>{
     list.querySelectorAll('.caregiver').forEach(x=>x.classList.remove('sel'));
@@ -7545,7 +7820,7 @@ async function staffPinSet(s, pin){
   save();
 }
 async function staffPinVerify(s, pin){
-  if(!staffPinIsSet(s)) return false;
+  if(!staffPinIsSet(s) || s.inactive) return false;
   return (await staffPinHash(pin, s.pinSalt)) === s.pinHash;
 }
 // 2026-09-05: staff PINs are now admin-provisioned only — a caregiver can no
@@ -7563,15 +7838,18 @@ function showStaffPinSetupGate(s){
   // the only credential they hold that can prove they're really the admin. Non-admins are NOT
   // offered this: they have an admin to ask, and letting anyone bootstrap a PIN with a code that
   // isn't even person-specific would undercut review H1's "admin-provisioned only" fix.
-  const offerRecovery = !!s.admin;
+  const offerRecovery = !!s.admin && !s.support;   // the facility code never opens the support account
+  const offerSupportRecovery = !!s.support && !!s.recoveryHash;
   $('#staffPinCard').innerHTML=`
     <div class="login-logo">${I.logo}<span class="word">Weeki Care</span></div>
     <div class="login-sub">Sign in as ${esc(s.name)}</div>
     <div class="warnbox" style="margin-top:10px"><span class="wi">${I.alertBig}</span><div class="wt"><b>No PIN has been set for you yet.</b> An administrator must provision your sign-in PIN before you can sign in — ask them to do it from Facility &amp; Settings, then come back here.</div></div>
     ${offerRecovery?`<div class="login-pin" id="spRecoveryLink" style="cursor:pointer;text-decoration:underline;margin-top:12px">I'm an admin and have the facility recovery code</div>`:''}
+    ${offerSupportRecovery?`<div class="login-pin" id="spSupRecoveryLink" style="cursor:pointer;text-decoration:underline;margin-top:12px">I'm Weeki Care support and have the support recovery code</div>`:''}
     <div class="login-pin" id="spSetBack" style="cursor:pointer;text-decoration:underline;margin-top:12px">Not you? Back to sign-in</div>`;
   $('#spSetBack').onclick=()=>{ $('#staffPinGate').classList.add('hidden'); showLogin(); };
   if(offerRecovery) $('#spRecoveryLink').onclick=()=>showStaffPinRecoveryGate(s);
+  if(offerSupportRecovery) $('#spSupRecoveryLink').onclick=()=>showSupportRecoveryGate(s);
 }
 // In-app recovery: an admin with no staff PIN and nobody else to provision one uses the facility
 // recovery code (the same one shown once during onboarding / device-PIN setup) to set their own
@@ -7587,6 +7865,7 @@ function recoveryRecordFailure(){
 }
 function recoveryResetAttempts(){ try{ localStorage.removeItem(REC_ATTEMPTS_KEY); localStorage.removeItem(REC_LOCK_UNTIL_KEY); }catch(e){} }
 function showStaffPinRecoveryGate(s){
+  if(s && s.support) return;   // the facility recovery code can never open the support account
   $('#staffPinCard').innerHTML=`
     <div class="login-logo">${I.logo}<span class="word">Weeki Care</span></div>
     <div class="login-sub">Recover access for ${esc(s.name)}</div>
@@ -7616,10 +7895,47 @@ function showStaffPinRecoveryGate(s){
       $('#spRecErr').classList.remove('hidden'); $('#spRecCode').value=''; return;
     }
     recoveryResetAttempts();
+    if(s.support) return;
     showStaffPinRecoverySetGate(s);
   };
 }
-function showStaffPinRecoverySetGate(s){
+// The support account has its OWN one-time recovery code (shown to the support person at onboarding, stored hashed on
+// the support record only). Only that code can reset the support PIN; it checks against nothing else.
+async function supportRecoverySet(s, code){
+  s.recoverySalt=randomSaltHex(); s.recoveryHash=await staffPinHash(String(code).trim().toUpperCase(), s.recoverySalt); save();
+}
+async function supportRecoveryVerify(s, entered){
+  if(!s || !s.support || !s.recoveryHash || !s.recoverySalt) return false;
+  const normalized=String(entered||'').trim().toUpperCase(); if(!normalized) return false;
+  const bare=normalized.replace(/[^A-Z0-9]/g,'');
+  const canonical=bare.length===8 ? `${bare.slice(0,4)}-${bare.slice(4)}` : normalized;
+  for(const c of new Set([normalized, canonical])){ if((await staffPinHash(c, s.recoverySalt))===s.recoveryHash) return true; }
+  return false;
+}
+function showSupportRecoveryGate(s){
+  if(!s || !s.support || !s.recoveryHash) return;
+  $('#staffPinCard').innerHTML=`
+    <div class="login-logo">${I.logo}<span class="word">Weeki Care</span></div>
+    <div class="login-sub">Recover access for ${esc(s.name)}</div>
+    <div class="field" style="text-align:left"><label>Weeki Care support recovery code</label><input id="spRecCode" type="text" autocomplete="off" placeholder="Enter support recovery code"></div>
+    <div class="pin-error hidden" id="spRecErr">That code doesn't match — try again.</div>
+    <button class="btn-primary mt12" id="spRecVerify">Verify code</button>
+    <div class="login-pin" id="spRecBack" style="cursor:pointer;text-decoration:underline;margin-top:10px">Back</div>`;
+  $('#spRecBack').onclick=()=>{ if(staffPinIsSet(s)) showStaffPinEntryGate(s); else showStaffPinSetupGate(s); };
+  const lockMsg=()=>{ const left=recoveryLockRemainingMs(); return `Too many wrong codes. Try again in ${Math.ceil(left/60000)} minute${Math.ceil(left/60000)===1?'':'s'}.`; };
+  const showLockIfAny=()=>{ if(recoveryLockRemainingMs()>0){ $('#spRecErr').textContent=lockMsg(); $('#spRecErr').classList.remove('hidden'); return true; } return false; };
+  showLockIfAny();
+  $('#spRecVerify').onclick=async()=>{
+    if(showLockIfAny()) return;
+    recoveryRecordFailure();
+    const ok=await supportRecoveryVerify(s, $('#spRecCode').value.trim());
+    if(!ok){ $('#spRecErr').textContent = showLockIfAny() ? lockMsg() : "That code doesn't match — try again."; $('#spRecErr').classList.remove('hidden'); $('#spRecCode').value=''; return; }
+    recoveryResetAttempts();
+    showStaffPinRecoverySetGate(s, true);
+  };
+}
+function showStaffPinRecoverySetGate(s, viaSupportCode){
+  if(s && s.support && viaSupportCode!==true) return;   // only the support account's own code may get here for it
   $('#staffPinCard').innerHTML=`
     <div class="login-logo">${I.logo}<span class="word">Weeki Care</span></div>
     <div class="login-sub">Set your sign-in PIN</div>
@@ -7634,11 +7950,11 @@ function showStaffPinRecoverySetGate(s){
     const pin=$('#spRecPinNew').value, pin2=$('#spRecPinConfirm').value;
     if(pin.length!==4 || pin!==pin2){ $('#spRecSetErr').classList.remove('hidden'); return; }
     await staffPinSet(s, pin);
-    logActivity(`${s.name} recovered access and set their own sign-in PIN via the facility recovery code`, 'var(--warn)');
+    logActivity(`${s.name} recovered access and set their own sign-in PIN via the ${viaSupportCode===true?'support':'facility'} recovery code`, 'var(--warn)');
     $('#staffPinGate').classList.add('hidden');
     S.me=s.id; save(); setStaffSessionId(s.id); try{ sessionStorage.removeItem(WEEKI_PUN_SESSION); }catch(e){}
     enterApp();
-    toast('ok', `PIN set — welcome back, ${s.name.split(' ')[0]}`);
+    toast('ok', `PIN set — welcome back, ${staffShort(s)}`);
   };
 }
 function showStaffPinEntryGate(s){
@@ -7651,7 +7967,8 @@ function showStaffPinEntryGate(s){
     <input id="spInput" class="pin-input" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true">
     <div class="pin-error hidden" id="spEntryErr">Incorrect PIN — try again.</div>
     <button class="btn-primary mt12" id="spEntryBtn">Unlock</button>
-    ${s.admin?`<div class="login-pin" id="spEntryRecovery" style="cursor:pointer;text-decoration:underline;margin-top:12px">I'm an admin and have the facility recovery code</div>`:''}
+    ${(s.admin && !s.support)?`<div class="login-pin" id="spEntryRecovery" style="cursor:pointer;text-decoration:underline;margin-top:12px">I'm an admin and have the facility recovery code</div>`:''}
+    ${(s.support && s.recoveryHash)?`<div class="login-pin" id="spEntrySupRecovery" style="cursor:pointer;text-decoration:underline;margin-top:12px">I'm Weeki Care support and have the support recovery code</div>`:''}
     <div class="login-pin" id="spEntryBack" style="cursor:pointer;text-decoration:underline">Not you? Back to sign-in</div>`;
   const input=$('#spInput'), err=$('#spEntryErr');
   let fails=0;
@@ -7668,7 +7985,7 @@ function showStaffPinEntryGate(s){
       // shown to admins from the start) -- at a 6-bed home she is usually the only admin, so
       // "ask your admin" would send her to herself. The link is never rendered for non-admins.
       err.textContent = fails>=5
-        ? (s.admin ? "Incorrect PIN — if you've forgotten it, use the recovery code link below." : "Incorrect PIN — if you've forgotten it, ask your admin to reset it.")
+         ? (s.support ? "Incorrect PIN — if you've forgotten it, use the support recovery code link below." : s.admin ? "Incorrect PIN — if you've forgotten it, use the recovery code link below." : "Incorrect PIN — if you've forgotten it, ask your admin to reset it.")
         : 'Incorrect PIN — try again.';
       err.classList.remove('hidden');
       input.value=''; input.focus();
@@ -7678,13 +7995,14 @@ function showStaffPinEntryGate(s){
   input.onkeydown=(e)=>{ if(e.key==='Enter') attempt(); };
   $('#spEntryBtn').onclick=attempt;
   $('#spEntryBack').onclick=()=>{ $('#staffPinGate').classList.add('hidden'); showLogin(); };
-  if(s.admin) $('#spEntryRecovery').onclick=()=>showStaffPinRecoveryGate(s);
+  if(s.admin && !s.support) $('#spEntryRecovery').onclick=()=>showStaffPinRecoveryGate(s);
+  if(s.support && s.recoveryHash) $('#spEntrySupRecovery').onclick=()=>showSupportRecoveryGate(s);
   setTimeout(()=>input.focus(),50);
 }
 function enterApp(){
   // guard against a persisted me id that no longer maps to a staff record
   // (corrupt/stale localStorage) — without this the whole app renders blank with no recovery.
-  if(!staff(S.me)){ S.me=null; save(); clearStaffSessionId(); showLogin(); return; }
+  if(!staff(S.me) || staff(S.me).inactive){ S.me=null; save(); clearStaffSessionId(); showLogin(); return; }
   // Initial-Admin Terms of Use gate: an admin who hasn't accepted the CURRENT_TERMS_VERSION
   // sees the click-through gate instead of the app shell. Non-admin staff aren't gated — they
   // can't reach facility setup anyway, and blocking their shift over a facility-level agreement
@@ -7745,7 +8063,7 @@ function deliverHandoffIfAny(){
   if(last.readBy.includes(S.me)) return;        // already dismissed by this person -- stays dismissed across reloads/logins
   const el=$('#handoffDelivery'); if(!el) return;
   const fromStaff=staff(last.by);
-  const fromName=fromStaff?fromStaff.name.split(' ')[0]:'a teammate';
+  const fromName=fromStaff?staffShort(fromStaff):'a teammate';
   const otterMode=!weekiIsHidden();
   el.innerHTML = otterMode ? `
     <div class="handoff-card">
@@ -7773,6 +8091,181 @@ function deliverHandoffIfAny(){
     el.classList.add('hidden');
     el.innerHTML='';
   };
+}
+/* =========================================================================
+   WEEKI CARE TECH: sign-in gate and the technical console (no resident or staff records)
+   ========================================================================= */
+// The logo's gradient has a fixed id, and the hidden sign-in card holds the first copy in the page, so a second logo further down
+// drew nothing. The Tech screens use their own id.
+function techLogoHtml(){ return I.logo.split('id="lg"').join('id="lgTech"').split('url(#lg)').join('url(#lgTech)'); }
+function showTechPinGate(from){
+  if(!techEnabled() && !ServerMode.on) return;
+  _techFromPin = from==='pin';
+  $('#pinGate').classList.add('hidden');   // in server mode the server decides whether Tech sign-in is set up
+  $('#login').classList.add('hidden'); $('#staffPinGate').classList.remove('hidden');
+  $('#staffPinCard').innerHTML=`
+    <div class="login-logo">${techLogoHtml()}<span class="word">Weeki Care</span></div>
+ <div class="login-sub">${esc(TECH_NAME)}</div>
+    <div class="login-label">Enter Tech PIN</div>
+    <input id="tgInput" aria-label="Enter Tech PIN" class="pin-input" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="12" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
+    <div class="pin-error hidden" id="tgErr">Incorrect PIN.</div>
+    <button class="btn-primary mt12" id="tgBtn">Unlock</button>
+    <div class="tech-backlink" id="tgBack" role="button" tabindex="0">Back to sign-in</div>`;
+  const err=$('#tgErr'), input=$('#tgInput');
+  input.oninput=()=>{ input.value=input.value.replace(/\D/g,'').slice(0,12); };
+  $('#tgBack').onclick=()=>{ $('#staffPinGate').classList.add('hidden'); if(_techFromPin){ _techFromPin=false; showPinGate(); } else showLogin(); };
+  const lockMsg=()=>`Too many wrong PINs. Try again in ${Math.ceil(techLockMs()/60000)} minute${Math.ceil(techLockMs()/60000)===1?'':'s'}.`;
+  const go=async()=>{
+    if(ServerMode.on){
+      const btn=$('#tgBtn'); if(btn.disabled) return;
+      let pin=input.value; input.value=''; err.classList.add('hidden');
+      if(!/^\d{4}$/.test(pin)){ pin=null; err.textContent='Type the 4-digit Tech PIN.'; err.classList.remove('hidden'); return; }
+      btn.disabled=true;
+      let r; try{ r=await ServerMode.techLogin(pin); }catch(e){ pin=null; btn.disabled=false; err.textContent=(e&&e.network)?'Cannot reach the server. Check the connection.':'Could not sign in.'; err.classList.remove('hidden'); return; }
+      pin=null;
+      if(!r.ok){ btn.disabled=false; err.textContent=r.message; err.classList.remove('hidden'); return; }
+      try{ await techLoad(); }catch(e){ console.error('[Weeki Care] Tech could not load', e); ServerMode.techEnd(); btn.disabled=false; err.textContent='Signed in, but the Tech screen could not load. Try again.'; err.classList.remove('hidden'); return; }
+      btn.disabled=false; enterTech(); return;
+    }
+    if(techLockMs()>0){ err.textContent=lockMsg(); err.classList.remove('hidden'); return; }
+    const pin=input.value; input.value='';
+    techRecordFail();                              // counted before the check so a burst of taps cannot dodge the limit
+    if(await techPinVerify(pin)){ techClearFails(); enterTech(); return; }
+    err.textContent = techLockMs()>0 ? lockMsg() : 'Incorrect PIN.'; err.classList.remove('hidden');
+  };
+  $('#tgBtn').onclick=go; input.onkeydown=(e)=>{ if(e.key==='Enter') go(); };
+  input.focus();
+}
+function enterTech(){
+  _techSession=true; _lastActivityAt=Date.now();
+  $('#login').classList.add('hidden'); $('#staffPinGate').classList.add('hidden'); $('#termsGate').classList.add('hidden'); $('#pinGate').classList.add('hidden'); $('#app').style.display='none';
+  if(!ServerMode.on){ S.feed=S.feed||[]; logActivity(`${TECH_NAME} signed in`, 'var(--info)', TECH_ID); }   // server mode: the server's own audit log records the sign-in
+  $('#techGate').classList.remove('hidden'); renderTech();
+}
+function techSignOut(msg){
+  if(ServerMode.on) ServerMode.techEnd();
+  _techSession=false; closeModal(); $('#techGate').classList.add('hidden'); $('#techGate').innerHTML='';
+  try{ location.hash='#/home'; }catch(e){}
+  if(_techFromPin){ _techFromPin=false; showPinGate(); } else showLogin();   // came in from the device-PIN screen: go back to it, never past it
+  if(msg) toast('warn', msg);
+}
+// Only entries about the system and accounts: never a dose, a resident or a note.
+const TECH_LOG_RE=/^Weeki Care Tech |^(Deactivated|Reactivated) |^Weeki Care support account added|recovered access|sign-in PIN|^Facility time zone changed/;
+function techLogEntries(){ return (S.feed||[]).filter(e=>TECH_LOG_RE.test(String(e.text||''))).slice(0,60); }
+function renderTech(){
+  const g=$('#techGate'); if(!g) return;
+  $('#login').classList.add('hidden'); $('#app').style.display='none';
+  const f=FACILITY;
+  const people=techPeople();   // name and role only; the support account is never listed
+  const logRows=(ServerMode.on?techLogEntries().filter(e=>/device PIN/.test(String(e.text||''))).concat(TechSrv.audit):techLogEntries()).map(e=>`<div class="kv" style="padding:6px 0;border-bottom:1px solid var(--line)"><span class="k" style="max-width:68%">${esc(e.text||'')}</span><span class="v tiny muted">${esc(e.at?fmtTimestampDisplay(e.at):'')}</span></div>`).join('') || `<div class="small muted">Nothing recorded yet.</div>`;
+  g.innerHTML=`<div class="tech-wrap">
+    <div class="tech-head"><div class="row gap8"><div class="login-logo" style="margin:0">${techLogoHtml()}<span class="word">Weeki Care</span></div><span class="tech-pill">Tech</span></div>
+      <button class="btn btn-ghost btn-sm" id="techOut">Sign out</button></div>
+    <div class="small muted" style="margin-bottom:12px">${esc(TECH_NAME)} · technical support only. No resident, medication, note or staff records are available here.</div>
+    <div class="card pad"><h3 style="font-size:15px;margin-bottom:6px">Facility</h3>
+      <div class="kv"><span class="k">Name</span><span class="v">${esc(f.name||'')}</span></div>
+      <div class="kv"><span class="k">Type</span><span class="v">${esc(f.type||'')}</span></div>
+      <div class="kv"><span class="k">Beds</span><span class="v">${esc(String(f.beds||''))}</span></div>
+      ${ServerMode.on?`<div class="kv"><span class="k">Time zone</span><span class="v">${esc(TechSrv.tz||'unknown')}</span></div>`:''}</div>
+    ${ServerMode.on?'':backupStatusCard()}
+    <div class="card pad mt16"><h3 style="font-size:15px;margin-bottom:6px">Device &amp; storage</h3>
+      <div class="kv"><span class="k">App version</span><span class="v">${esc(APP_VERSION)} ${esc(APP_STAGE)}</span></div>
+      <div class="kv"><span class="k">Network</span><span class="v">${navigator.onLine?'Online':'Offline'}</span></div>
+      <div class="kv"><span class="k">App data stored</span><span class="v" id="techStore">…</span></div>
+      <div class="kv"><span class="k">Service worker</span><span class="v" id="techSW">…</span></div></div>
+    <div class="card pad mt16"><h3 style="font-size:15px;margin-bottom:6px">Updates</h3>
+      <div class="small muted" style="margin-bottom:8px">Checks for a newer version of the app and reloads it.</div>
+      <button class="btn btn-soft btn-sm" id="techUpd">Check for update</button> <span class="small" id="techUpdMsg"></span></div>
+    <div class="card pad mt16"><h3 style="font-size:15px;margin-bottom:6px">Reset a staff PIN</h3>
+      <div class="small muted" style="margin-bottom:8px">For a locked-out staff member. Only name and role are shown. Each reset is written to the activity log.</div>
+      ${people.length?people.map(s=>`<div class="kv" style="align-items:center;padding:8px 0"><span class="k"><b>${esc(s.name)}</b> <span class="muted">· ${esc(s.role)}</span></span><span class="v"><button class="btn btn-ghost btn-sm" data-techreset="${esc(s.id)}">Reset PIN</button></span></div>`).join(''):'<div class="small muted">No staff yet.</div>'}</div>
+    <div class="card pad mt16"><h3 style="font-size:15px;margin-bottom:6px">Device PIN</h3>
+      <div class="small muted" style="margin-bottom:8px">If the facility forgot this tablet's device PIN. Sets a new one and clears a lockout. The recovery code is not changed. Written to the activity log.</div>
+      <button class="btn btn-ghost btn-sm" id="techDevPin">Reset the device PIN</button></div>
+    <div class="card pad mt16"><h3 style="font-size:15px;margin-bottom:6px">Activity log (system and accounts)</h3>${logRows}</div>
+  </div>`;
+  $('#techOut').onclick=()=>techSignOut();
+  if($('#techDevPin')) $('#techDevPin').onclick=()=>techDevicePinModal();
+  g.querySelectorAll('[data-techreset]').forEach(b=>b.onclick=()=>techResetModal(b.dataset.techreset));
+  $('#techUpd').onclick=async()=>{ const m=$('#techUpdMsg'); m.textContent='Checking…'; try{ const r=await navigator.serviceWorker.getRegistration(); if(r){ await r.update(); m.textContent=r.waiting?'A new version is ready. Reloading…':'This is the latest version.'; if(r.waiting){ r.waiting.postMessage({type:'SKIP_WAITING'}); setTimeout(()=>location.reload(),600); } } else m.textContent='No service worker on this device.'; }catch(e){ m.textContent='Could not check (offline?).'; } };
+  try{ let n=0; for(let i=0;i<localStorage.length;i++){ const k=localStorage.key(i); n+=(k.length+(localStorage.getItem(k)||'').length)*2; } $('#techStore').textContent=(n/1024/1024).toFixed(2)+' MB'; }catch(e){ $('#techStore').textContent='unknown'; }
+  (async()=>{ try{ const r=await navigator.serviceWorker.getRegistration(); $('#techSW').textContent=r?(r.active?'Active':'Installing'):'None'; }catch(e){ $('#techSW').textContent='Unavailable'; } })();
+}
+// The people Tech may reset: name and role only. Server mode takes the list the server gave Tech (names and roles only); standalone takes the local staff.
+function techPeople(){ return ServerMode.on ? TechSrv.people.slice() : (S.staff||[]).filter(s=>!s.support).map(s=>({id:s.id, name:s.name, role:s.role})); }
+function techResetModal(id){
+  if(!isTech()) return;
+  const s=techPeople().find(x=>x.id===id);
+  if(!s) return;   // the support account is never reset by Tech
+  openModal(`<h3>Reset PIN for ${esc(s.name)}</h3><p class="small muted">Type a new 4-digit PIN twice. ${esc(s.name)} can use it right away.</p>
+    <div class="row gap8"><div class="field grow"><label>New PIN</label><input id="trPin" class="pin-input" ${pinInputAttrs()}></div><div class="field grow"><label>Confirm PIN</label><input id="trPin2" class="pin-input" ${pinInputAttrs()}></div></div>
+    <div class="pin-error hidden" id="trErr">PINs must match (4 digits).</div>
+    <div class="row gap8 mt16"><button class="btn btn-ghost btn-block" data-close>Cancel</button><button class="btn btn-brand btn-block" id="trGo">Reset PIN</button></div>`);
+  wire();
+  [$('#trPin'),$('#trPin2')].forEach(el=>el.oninput=()=>{ el.value=el.value.replace(/\D/g,'').slice(0,4); });
+  $('#trGo').onclick=async()=>{
+    const a=$('#trPin').value, b2=$('#trPin2').value;
+    if(a.length!==4 || a!==b2){ $('#trErr').classList.remove('hidden'); return; }
+    const go=$('#trGo'); if(go.disabled) return; go.disabled=true;
+    let r; try{ r=await techResetStaffPin(id, a); }catch(e){ r={ok:false, message:(e&&e.network)?'Cannot reach the server. Nothing was changed.':'Could not reset the PIN. Nothing was changed.'}; }
+    if(r && r.ok===false){ go.disabled=false; $('#trErr').textContent=r.message; $('#trErr').classList.remove('hidden'); return; }
+    closeModal(); toast('ok', `PIN reset for ${s.name}.`); renderTech();
+  };
+}
+// Weeki Care Tech resets the tablet's device PIN: new salt and hash, recovery fields untouched, lockout cleared. No record is read or written.
+// The device PIN lives on the tablet only, so the log line is the tablet's own activity log (the server has no device-PIN route).
+async function techResetDevicePin(pin){
+  if(!isTech()) techBlocked('device PIN reset without a Tech sign-in');
+  if(!/^\d{4}$/.test(String(pin))) return {ok:false, message:'PIN must be 4 digits.'};
+  const c=pinConfig();
+  if(!c || !(c.pinHash||c.pin)) return {ok:false, message:'No device PIN is set on this tablet.'};
+  try{
+    const pinSalt=randomSaltHex(); const pinHash=await staffPinHash(String(pin), pinSalt);
+    const next=Object.assign({}, c, {pinSalt, pinHash}); delete next.pin;
+    localStorage.setItem(OSR_PIN_CONFIG_KEY, JSON.stringify(next));
+  }catch(e){ return {ok:false, message:'Could not save the new device PIN. Nothing was changed.'}; }
+  pinResetAttempts();
+  logActivity('Weeki Care Tech reset the device PIN', 'var(--warn)', TECH_ID);
+  return {ok:true};
+}
+function techDevicePinModal(){
+  if(!isTech()) return;
+  openModal(`<h3>Reset the device PIN</h3><p class="small muted">Type a new 4-digit device PIN twice. The facility uses it at the first screen on this tablet.</p>
+    <div class="row gap8"><div class="field grow"><label>New device PIN</label><input id="tdPin" class="pin-input" ${pinInputAttrs()}></div><div class="field grow"><label>Confirm PIN</label><input id="tdPin2" class="pin-input" ${pinInputAttrs()}></div></div>
+    <div class="pin-error hidden" id="tdErr">PINs must match (4 digits).</div>
+    <div class="row gap8 mt16"><button class="btn btn-ghost btn-block" data-close>Cancel</button><button class="btn btn-brand btn-block" id="tdGo">Reset device PIN</button></div>`);
+  wire();
+  [$('#tdPin'),$('#tdPin2')].forEach(el=>el.oninput=()=>{ el.value=el.value.replace(/\D/g,'').slice(0,4); });
+  $('#tdGo').onclick=async()=>{
+    const a=$('#tdPin').value, b2=$('#tdPin2').value;
+    if(a.length!==4 || a!==b2){ $('#tdErr').textContent='PINs must match (4 digits).'; $('#tdErr').classList.remove('hidden'); return; }
+    const go=$('#tdGo'); if(go.disabled) return; go.disabled=true;
+    const r=await techResetDevicePin(a);
+    if(!r.ok){ go.disabled=false; $('#tdErr').textContent=r.message; $('#tdErr').classList.remove('hidden'); return; }
+    closeModal(); toast('ok','Device PIN reset.'); renderTech();
+  };
+}
+// The one write Tech can make to a person: a new PIN for a non-support staff member, logged by name.
+async function techResetStaffPin(id, pin){
+  if(!isTech()) techBlocked('PIN reset without a Tech sign-in');
+  if(ServerMode.on){
+    if(!/^\d{4}$/.test(String(pin))) return {ok:false, message:'PIN must be 4 digits.'};
+    const res=await ServerAdapter.send({method:'POST', path:'/api/admin/tech/reset-pin', body:{profileId:id, pin:String(pin)}});
+    if(res.status===403) return {ok:false, message:'The server will not let Weeki Care Tech reset this account.'};
+    if(res.status===409) return {ok:false, message:'That person is deactivated. Ask the facility admin to reactivate them first.'};
+    if(res.status===404) return {ok:false, message:'That person is no longer on the server. Close this and look again.'};
+    if(res.status===400) return {ok:false, message:'The server did not accept that PIN. Use 4 digits.'};
+    if(res.status===401) return {ok:false, message:'Your Tech sign-in ended. Sign in again.'};
+    if(res.status!==200 || !res.ack || !res.body || res.body.ok!==true) return {ok:false, message:'The server did not accept this. Nothing was changed.'};
+    try{ await techLoad(); }catch(e){}
+    return {ok:true};
+  }
+  const s=(S.staff||[]).find(x=>x.id===id);
+  if(!s || s.support) techBlocked('the support account');
+  if(!/^\d{4}$/.test(String(pin))) throw new Error('PIN must be 4 digits');
+  await staffPinSet(s, pin);
+  logActivity(`${TECH_NAME} reset ${s.name}'s PIN`, 'var(--warn)', TECH_ID);
+  return {ok:true};
 }
 function showLogin(){
   $('#app').style.display='none';
@@ -7862,7 +8355,7 @@ function onboardingFacilityStep(){
   $('#onboardGate').classList.remove('hidden');
   $('#onboardLogo').innerHTML=`${I.logo}<span class="word">Weeki Care</span>`;
   $('#onboardTitle').textContent='Set up your facility';
-  $('#onboardSub').textContent='Step 1 of 3 · Facility information';
+  $('#onboardSub').textContent='Step 1 of 4 · Facility information';
   const f=S.facilityDraft||{};
   $('#onboardBody').innerHTML=`
     <div class="field"><label>Facility name</label><input id="obName" value="${esc(f.name||'')}" placeholder="e.g. Sunrise Demo Residence"></div>
@@ -7891,7 +8384,7 @@ function onboardingFacilityStep(){
 // Step 2 of 3 — the Initial Admin's own info, plus this device's PIN (double-entry confirmed).
 function onboardingAdminStep(){
   $('#onboardTitle').textContent='Add yourself as the Initial Admin';
-  $('#onboardSub').textContent="Step 2 of 3 · Your info + this device's PIN";
+  $('#onboardSub').textContent="Step 2 of 4 · Your info + this device's PIN";
   const a=S.adminDraft||{};
   $('#onboardBody').innerHTML=`
     <div class="field"><label>Your name</label><input id="obAName" value="${esc(a.name||'')}" placeholder="Full name"></div>
@@ -7923,14 +8416,77 @@ function onboardingAdminStep(){
     if(!name || pin.length!==4 || pin!==pin2 || staffPin.length!==4 || staffPin!==staffPin2){ $('#obAdminErr').classList.remove('hidden'); return; }
     S.adminDraft = { name, title:$('#obATitle').value.trim()||'IT Admin', phone:$('#obAPhone').value.trim(), email:$('#obAEmail').value.trim() };
     save();
-    onboardingRecoveryStep(pin, staffPin);
+    onboardingSupportStep(pin, staffPin);
   };
 }
-// Step 3 of 3 — the recovery code is generated and shown exactly once, same mechanism as the
+// Step 3 of 4 — the Weeki Care support account's own sign-in PIN, typed here by the support person.
+function onboardingSupportStep(pin, staffPin){
+  $('#onboardTitle').textContent='Weeki Care support';
+  $('#onboardSub').textContent='Step 3 of 4 · Ricky types his own PIN';
+  $('#onboardBody').innerHTML=`
+    <div class="infobox" style="text-align:left"><span class="wi">${I.user}</span><div class="wt">Ricky from Weeki Care can sign in to help if something goes wrong. Everything he does is recorded under his name. You can turn his access off any time in Facility &amp; Settings.</div></div>
+    <div class="small" style="margin:12px 0 0"><b>Ricky, the Weeki Care support person, types this PIN himself.</b> The facility does not choose it and does not need to know it.</div>
+    <div class="row gap8" style="margin-top:10px">
+      <div class="field grow"><label>Ricky's PIN</label><input id="obSupPinNew" class="pin-input" style="font-size:22px;letter-spacing:8px;padding:10px" ${pinInputAttrs()}></div>
+      <div class="field grow"><label>Confirm Ricky's PIN</label><input id="obSupPinConfirm" class="pin-input" style="font-size:22px;letter-spacing:8px;padding:10px" ${pinInputAttrs()}></div>
+    </div>
+    <div class="pin-error hidden" id="obSupErr">Both PINs must match (4 digits).</div>
+    <div class="row gap8 mt16"><button class="btn btn-ghost btn-block" id="obSupBack">Back</button><button class="btn btn-brand btn-block" id="obSupNext">Continue</button></div>`;
+  [$('#obSupPinNew'),$('#obSupPinConfirm')].forEach(el=>el.oninput=()=>{ el.value=el.value.replace(/\D/g,'').slice(0,4); });
+  _idleDraftCapture=null;   // PINs are never kept as a draft
+  $('#obSupBack').onclick=onboardingAdminStep;
+  $('#obSupNext').onclick=()=>{
+    const sp=$('#obSupPinNew').value, sp2=$('#obSupPinConfirm').value;
+    if(sp.length!==4 || sp!==sp2){ $('#obSupErr').classList.remove('hidden'); return; }
+    onboardingRecoveryStep(pin, staffPin, sp);
+  };
+}
+// Standalone support recovery code. The wizard no longer makes or shows it, so the facility admin's session never holds it: it is
+// made only after the SUPPORT account proves itself with its own PIN (the same shape as server mode: sign in as support, then mint).
+// Asked right after the wizard, skippable, and available any time from the support
+// account's own edit screen ("Make a new recovery code"), which also rotates it: the old code stops working at once.
+async function supportMakeCodeLocal(supId){
+  const sup=(S.staff||[]).find(x=>x.id===supId && x.support); if(!sup) return null;
+  const code=generateRecoveryCode();
+  await supportRecoverySet(sup, code);
+  return code;
+}
+function showSupportFirstCode(supId){
+  const sup=(S.staff||[]).find(x=>x.id===supId && x.support); if(!sup || sup.recoveryHash) return;
+  openModal(`<h3>Ricky: get your recovery code</h3>
+    <div class="infobox" style="text-align:left"><span class="wi">${I.user}</span><div class="wt">Only the Weeki Care support person sees this code, and only after typing his own PIN. The facility does not get a copy.</div></div>
+    <div class="field"><label>Ricky's PIN</label><input id="sfPin" class="pin-input" ${pinInputAttrs()}></div>
+    <div class="pin-error hidden" id="sfErr"></div>
+    <div class="row gap8 mt16"><button class="btn btn-ghost btn-block" id="sfLater" type="button">Later</button><button class="btn btn-brand btn-block" id="sfGo" type="button">Show my code</button></div>`);
+  const ov=$('#overlay'); const fresh=ov.cloneNode(true); fresh.style.zIndex='200'; ov.replaceWith(fresh);   // tapping outside does not close it
+  let tries=0;
+  $('#sfPin').oninput=()=>{ $('#sfPin').value=$('#sfPin').value.replace(/\D/g,'').slice(0,4); };
+  $('#sfLater').onclick=()=>{ closeModal(); toast('warn',"Ricky can make the recovery code later: sign in as support, open the support account's edit screen, and press Make a new recovery code."); };
+  $('#sfGo').onclick=async()=>{
+    const b=$('#sfGo'); if(b.disabled) return;
+    const pin=$('#sfPin').value; $('#sfPin').value='';
+    if(!/^\d{4}$/.test(pin)){ $('#sfErr').textContent='Type your 4-digit PIN.'; $('#sfErr').classList.remove('hidden'); return; }
+    b.disabled=true;
+    if(!(await staffPinVerify(sup, pin))){
+      tries++; b.disabled=false;
+      if(tries>=3){ closeModal(); toast('warn','That PIN did not match three times. Make the code later from the support account\'s own edit screen.'); return; }
+      $('#sfErr').textContent=`That PIN did not match (${3-tries} ${3-tries===1?'try':'tries'} left).`; $('#sfErr').classList.remove('hidden'); return;
+    }
+    const code=await supportMakeCodeLocal(supId);
+    serverCodeScreen(code, {title:'Ricky: write down your recovery code', lead:"This is Ricky's own recovery code. It is the only way to reset Ricky's PIN if it is forgotten. It is shown once and the facility does not get a copy.", done:'Done', after:()=>{ toast('ok','Recovery code saved.'); }});
+  };
+  setTimeout(()=>{ const i=$('#sfPin'); if(i) i.focus(); },50);
+}
+async function supportRotateOwnCodeLocal(){
+  const me=staff(S.me); if(!me || !me.support) return;
+  const code=await supportMakeCodeLocal(me.id);
+  serverCodeScreen(code, {title:'Ricky: write down your NEW recovery code', lead:'The old code no longer works. This new one is the only way to recover next time. It is shown once and the facility does not get a copy.', done:'Done', after:()=>{ closeModal(); toast('ok','New recovery code made.'); }});
+}
+// Step 4 of 4 — the recovery code is generated and shown exactly once, same mechanism as the
 // standalone PIN gate's setup used to be, now folded into the wizard.
-function onboardingRecoveryStep(pin, staffPin){
+function onboardingRecoveryStep(pin, staffPin, supportPin){
   $('#onboardTitle').textContent='Save your recovery code';
-  $('#onboardSub').textContent='Step 3 of 3 · Shown once';
+  $('#onboardSub').textContent='Step 4 of 4 · Shown once';
   const code=generateRecoveryCode();
   $('#onboardBody').innerHTML=`
     <div class="warnbox" style="text-align:left"><span class="wi">${I.alertBig}</span><div class="wt"><b>Save this recovery code now — it will not be shown again.</b> If this device ever locks out after too many wrong PIN attempts, this code is the only way back in. Weeki Care has no backend to reset it for you.</div></div>
@@ -7940,9 +8496,11 @@ function onboardingRecoveryStep(pin, staffPin){
     <div class="row gap8 mt16"><button class="btn btn-brand btn-block" id="obFinish" disabled>Finish setup</button></div>`;
   _idleDraftCapture=null;   // nothing worth losing on this screen
   $('#obAck').onchange=(e)=>{ $('#obFinish').disabled=!e.target.checked; };
-  $('#obFinish').onclick=()=>{ completeOnboarding(pin, code, staffPin); };
+  $('#obFinish').onclick=()=>{ const b=$('#obFinish'); if(b.disabled) return; b.disabled=true; completeOnboarding(pin, code, staffPin, supportPin).catch(()=>{ b.disabled=false; }); };
 }
-async function completeOnboarding(pin, recoveryCode, staffPin){
+async function completeOnboarding(pin, recoveryCode, staffPin, supportPin){
+  if(!/^\d{4}$/.test(String(supportPin||''))){ toast('err','The support account needs its own 4-digit PIN. Go back one step.'); const fb=$('#obFinish'); if(fb) fb.disabled=false; return; }
+  if(S.staff && S.staff.length) return;   // already set up (a second tap): never create a second admin or support account
   const fd=S.facilityDraft||{}, ad=S.adminDraft||{};
   // FACILITY is a plain object other views already read by reference (viewAdmin, Home hero,
   // etc.) — mutating its properties in place means every existing reader picks up the wizard's
@@ -7973,12 +8531,18 @@ async function completeOnboarding(pin, recoveryCode, staffPin){
   // The wizard's admin step now collects the admin's own PIN too; set it on their own staff
   // record here, the same call staffEditModal's "Set PIN" control already uses.
   await staffPinSet(S.staff.find(x=>x.id===id), staffPin);
+  const supId=newId('st');
+  Store.staff.create({ id:supId, name:SUPPORT_STAFF_NAME, role:SUPPORT_STAFF_ROLE, color:'#2563EB', init:'RS', admin:true, support:true,
+    hireDate:isoToday(), phone:'', email:'', status:'Active · Full-time', creds:[] });
+  await staffPinSet(S.staff.find(x=>x.id===supId), supportPin);
+  logActivity(`Weeki Care support account added: ${SUPPORT_STAFF_NAME}`, 'var(--brand)');
   try{ sessionStorage.setItem(OSR_PIN_SESSION_KEY,'1'); }catch(e){}
   save();
   $('#onboardGate').classList.add('hidden');
   finishEnterApp();
-  if(pinSaved) toast('ok', `Welcome, ${ad.name.split(' ')[0]} — ${FACILITY.name} is set up.`);
-  else toast('err', `${FACILITY.name} is set up, but the device PIN could not be saved — reload and try setting it again before ending this shift, or this device may lock everyone out.`);
+  if(pinSaved){ toast('ok', `Welcome, ${ad.name.split(' ')[0]} — ${FACILITY.name} is set up.`); const wt=$('#toast').lastElementChild; if(wt){ wt.classList.add('welcome'); wt._born=Date.now(); } }
+  setTimeout(()=>showSupportFirstCode(supId), 0);   // the support person's own recovery code: asked for with HIS PIN, after the wizard, never inside it
+  if(!pinSaved) toast('err', `${FACILITY.name} is set up, but the device PIN could not be saved — reload and try setting it again before ending this shift, or this device may lock everyone out.`);
 }
 
 /* -------------------------------------------------------------------------
@@ -8232,6 +8796,10 @@ function showPinGate(){
   $('#app').style.display='none';
   if(pinIsLocked()){ renderPinLockout(); } else { renderPinEntry(); }
 }
+// Weeki Care Tech can be reached from the device-PIN screen too, so a facility that forgot its device PIN is not locked out of help.
+// It opens the same Tech sign-in and the same Tech-only console; Back and Sign out return to THIS screen, never past it.
+let _techFromPin=false;
+function wirePinTechLink(){ const tl=$('#pinTechLink'); if(tl){ tl.onclick=()=>showTechPinGate('pin'); tl.onkeydown=(e)=>{ if(e.key==='Enter') showTechPinGate('pin'); }; } }
 function renderPinEntry(){
   // Demo build only: the device PIN is randomly generated per install (review H1 — no fixed
   // literal in source), so a tester needs to be told what it turned out to be.
@@ -8243,7 +8811,9 @@ function renderPinEntry(){
     <input id="pinInput" class="pin-input" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true">
     <div class="pin-error hidden" id="pinError">Incorrect PIN — try again.</div>
     <button class="btn-primary mt12" id="pinBtn">Unlock</button>
-    ${demoCreds?`<div class="login-pin mt12">Demo device PIN: ${esc(demoCreds.devicePin)}</div>`:''}`;
+    ${demoCreds?`<div class="login-pin mt12">Demo device PIN: ${esc(demoCreds.devicePin)}</div>`:''}
+    <div class="tech-linkq" id="pinTechLink" role="button" tabindex="0" style="display:${(techEnabled()||ServerMode.on)?'flex':'none'}">Weeki Care Tech</div>`;
+  wirePinTechLink();
   const input=$('#pinInput'), err=$('#pinError');
   const attempt=async()=>{
     if(await pinVerify(input.value.trim())){
@@ -8274,7 +8844,9 @@ function renderPinLockout(){
     <div class="warnbox" style="text-align:left"><span class="wi">${I.alertBig}</span><div class="wt"><b>Locked — too many incorrect PIN attempts.</b> This device is locked out of the PIN gate. Enter this facility's recovery code below to unlock it — it was shown once when this device's PIN was first set up. This lockout only affects this browser/device, and does not touch any resident, staff, or care data.</div></div>
     <div class="field" style="text-align:left"><div class="login-label" style="margin-top:14px">Recovery code</div><input id="pinRecovery" type="text" autocomplete="off" placeholder="Enter recovery code"></div>
     <div class="pin-error hidden" id="pinRecoveryError">That code doesn't match — try again.</div>
-    <button class="btn-primary mt12" id="pinRecoveryBtn">Unlock with recovery code</button>`;
+    <button class="btn-primary mt12" id="pinRecoveryBtn">Unlock with recovery code</button>
+    <div class="tech-linkq" id="pinTechLink" role="button" tabindex="0" style="display:${(techEnabled()||ServerMode.on)?'flex':'none'}">Weeki Care Tech</div>`;
+  wirePinTechLink();
   const input=$('#pinRecovery'), err=$('#pinRecoveryError');
   const attempt=async()=>{
     // 2026-12-01: same recovery-code attempt limit as the staff recovery screen
@@ -8463,7 +9035,7 @@ function initMascot(){
   const wpOtter=$('#wpOtterImg'); if(wpOtter) wpOtter.src=OTTER_MAIN;
   const me=staff(S.me);
   const intro=$('#wpIntro');
-  if(intro) intro.textContent = `Hi ${me?me.name.split(' ')[0]:'there'}! I'm your help assistant — tap a question below.`;
+  if(intro) intro.textContent = `Hi ${me?staffShort(me):'there'}! I'm your help assistant — tap a question below.`;
   const filterInput=$('#weekiFilter');
   if(filterInput){ filterInput.value=''; filterInput.oninput=()=>weekiRenderList(filterInput.value.trim()); }
   weekiRenderList('');
@@ -8614,6 +9186,7 @@ function setIdleLockMinutes(v){
   toast('ok', `Auto-lock set to ${n} minutes`);
 }
 function _idleLockTick(){
+  if(isTech()){ if(Date.now()-_lastActivityAt >= idleLockMinutes()*60000) techSignOut('Signed out after inactivity.'); return; }
   if(!S || !S.me) return;                 // nobody signed in yet — nothing to lock
   if($('#login') && !$('#login').classList.contains('hidden')) return;  // already at the sign-in screen
   if(Date.now()-_lastActivityAt >= idleLockMinutes()*60000) triggerIdleLock();
